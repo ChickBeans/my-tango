@@ -1,0 +1,389 @@
+// データの読み取り・忘却曲線・出題順。画面には触らない（tests/ から単体で確かめられるように分けている）
+export const FREQ = ['あまり使わない', 'たまに使う', '時々使う', 'よく使う'];
+export const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+export const LEVEL_NOTE = ['英検5〜3級', '英検準2級', '英検2級', '英検準1級', '英検1級', '英検1級超え'];
+export const STATUS = ['未学習', 'インプット中', 'インプット済', '瞬発クリア', '話せる'];
+export const RATE = ['', '全く分からない', '考えれば分かる', '一瞬で分かる', '話せる'];
+// 次に出るまでの日数。代表の Notion の学習記録 510件から割り出し、全件一致した値
+export const INTERVAL = [0, 1, 3, 7, 30];
+
+export const dayOf = (d = new Date()) => Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+export const inDays = n => (n <= 0 ? 'きょう' : n === 1 ? '明日' : `${n}日後`);
+export function parseJaDate(s) {
+  const m = /(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(s || '');
+  return m ? Math.floor(Date.UTC(+m[1], m[2] - 1, +m[3]) / 864e5) : null;
+}
+
+// Vocabank Pro の優先度スコア（12,674行で一致を確認）
+export const newScore = w => (w.f * 50) / 3 + (5 - w.lv) * 4;
+export const reviewScore = (w, s) => (w.f * 40) / 3 + 60 - ((s - 1) * 35) / 3;
+
+// ---------- CSV ----------
+export function parseCSV(text) {
+  const rows = [];
+  let row = [], i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const n = text.length;
+  while (i < n) {
+    let cell = '';
+    if (text[i] === '"') {
+      i++;
+      for (;;) {
+        const q = text.indexOf('"', i);
+        if (q < 0) { cell += text.slice(i); i = n; break; }
+        cell += text.slice(i, q);
+        if (text[q + 1] === '"') { cell += '"'; i = q + 2; } else { i = q + 1; break; }
+      }
+    }
+    let e = i;
+    while (e < n && text[e] !== ',' && text[e] !== '\n' && text[e] !== '\r') e++;
+    cell += text.slice(i, e);
+    row.push(cell);
+    i = e;
+    if (text[i] === ',') { i++; if (i >= n) row.push(''); continue; }
+    if (text[i] === '\r') i++;
+    if (text[i] === '\n') i++;
+    if (row.length > 1 || row[0] !== '') rows.push(row);
+    row = [];
+  }
+  if (row.length) rows.push(row);
+  return rows;
+}
+
+const DECKS = [['native', 'Native'], ['intermediate', 'Intermediate'], ['advanced', 'Advanced'], ['beginner', 'Beginner'], ['platinum', 'Platinum'], ['toeic', 'TOEIC']];
+export function deckName(file) {
+  const base = file.split('/').pop();
+  const hit = DECKS.find(([k]) => base.toLowerCase().includes(k));
+  if (hit) return hit[1];
+  return base.replace(/\.(csv|md)$/i, '').replace(/_all$/, '').replace(/[ _][0-9a-f]{32}.*$/, '').replace(/_/g, ' ').trim() || '単語帳';
+}
+
+const mark = s => (/◎/.test(s) ? 3 : /[⚪○〇]/u.test(s) ? 2 : /△/.test(s) ? 1 : 0);
+const pick = (s, key) => mark((s || '').split(',').find(x => x.includes(key)) || '');
+const list = s => (s || '').split(',').map(x => x.trim()).filter(Boolean);
+
+export function splitMeaning(raw) {
+  const parts = (raw || '').split(/\n?─{5,}\n?/).map(x => x.trim());
+  const jp = parts[0] || '';
+  const rest = parts.slice(1).filter(Boolean).join('\n');
+  const lines = rest.split('\n').map(x => x.trim()).filter(Boolean);
+  const head = lines[0] && lines[0].startsWith('■') ? lines.shift().slice(1).trim() : '';
+  return { jp, core: head, emo: lines.join('\n') };
+}
+
+/** 1行 = 1単語の記録にする。r は {列名: 値} */
+export function wordFrom(r, deck) {
+  const w = (r['Vocabulary'] || '').trim();
+  if (!w) return null;
+  const m = splitMeaning(r['意味']);
+  const s = Math.max(0, STATUS.indexOf(r['習得度']));
+  const word = {
+    id: `${deck}:${w}`, d: deck, w, ...m,
+    en: (r['英英'] || '').trim(),
+    pos: list(r['品詞']),
+    f: Math.max(0, FREQ.findIndex(x => (r['頻出度'] || '').endsWith(x))),
+    lv: Math.max(0, LEVELS.indexOf((r['難易度'] || '').slice(0, 2))),
+    sl: ((r['スラング度'] || '').match(/★/g) || []).length,
+    ar: /イギリス/.test(r['エリア別英語']) ? 2 : /アメリカ/.test(r['エリア別英語']) ? 1 : 0,
+    tp: list(r['トピック']),
+    // 場面との相性 [フォーマル, カジュアル, 日常会話, ビジネス, アカデミック]  3=◎ 2=○ 1=△ 0=×
+    sc: [pick(r['フォーマリティ'], 'フォーマル'), pick(r['フォーマリティ'], 'カジュアル'), pick(r['シーン適性'], '日常会話'), pick(r['シーン適性'], 'ビジネス'), pick(r['シーン適性'], 'アカデミック')],
+  };
+  let prog = null;
+  if (s > 0) {
+    const last = parseJaDate(r['最終学習日(計算用)']);
+    const next = parseJaDate(r['次回復習日']);
+    prog = { id: word.id, s, last: last ?? 0, next: next ?? 0 };
+  }
+  return { word, prog };
+}
+
+export function fromCSV(text, file) {
+  const rows = parseCSV(text);
+  const head = (rows.shift() || []).map(x => x.trim());
+  if (!head.includes('Vocabulary') || !head.includes('意味')) return null;
+  const deck = deckName(file);
+  const words = new Map(), prog = new Map();
+  for (const row of rows) {
+    const r = {};
+    head.forEach((k, i) => (r[k] = row[i] || ''));
+    const x = wordFrom(r, deck);
+    if (!x) continue;
+    if (!words.has(x.word.id)) words.set(x.word.id, x.word); // 重複（Native に474件）は1つにまとめる
+    const old = prog.get(x.word.id);
+    if (x.prog && (!old || x.prog.last > old.last)) prog.set(x.word.id, x.prog);
+  }
+  return { deck, words: [...words.values()], prog: [...prog.values()] };
+}
+
+// ---------- 意味の表示用 ----------
+/** "1.慣習 2.会議" を順番どおりの番号だけで分ける（"1.5" などでは分けない） */
+export function splitNumbered(s) {
+  const out = [];
+  let rest = s.trim(), n = 1, lead = '';
+  for (;;) {
+    const m = new RegExp(`(^|[^\\d.])${n}\\.(?!\\d)\\s*`).exec(rest);
+    if (!m) break;
+    const before = rest.slice(0, m.index + m[1].length).trim();
+    if (n === 1) lead = before; else out.push(before);
+    rest = rest.slice(m.index + m[0].length);
+    n++;
+  }
+  if (n === 1) return [s.trim()];
+  out.push(rest.trim());
+  if (lead) out[0] = `${lead} ${out[0]}`;
+  return out.filter(Boolean);
+}
+const blocks = t => t.split('\n').map(x => x.trim()).filter(Boolean).map(l => {
+  const m = /^【([^】]*)】\s*/.exec(l);
+  return { pos: m ? m[1] : '', items: splitNumbered(m ? l.slice(m[0].length) : l) };
+});
+/** 日本語と英語の意味を番号どうしで組にする。数が合わないときは en を分けて返す */
+export function senses(word) {
+  const jp = blocks(word.jp), en = blocks(word.en);
+  const same = jp.length === en.length && jp.every((b, i) => b.items.length === en[i].items.length);
+  return jp.map((b, i) => ({
+    pos: b.pos,
+    items: b.items.map((t, k) => ({ jp: t, en: same ? en[i].items[k] : '' })),
+    en: same ? [] : i === jp.length - 1 ? en.flatMap(x => x.items) : [],
+  }));
+}
+
+// ---------- 出題 ----------
+const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+
+export const DEFAULT_CFG = { mode: 'mix', n: 20, decks: [], f: [3, 2], lv: [], pos: [], tp: [], sc: [], ar: [], sl: [] };
+const any = (sel, v) => !sel.length || sel.includes(v);
+export function matches(w, c, { freq = true } = {}) {
+  return any(c.decks, w.d) && (!freq || any(c.f, w.f)) && any(c.lv, w.lv) && any(c.ar, w.ar) && any(c.sl, w.sl)
+    && (!c.pos.length || w.pos.some(p => c.pos.includes(p)))
+    && (!c.tp.length || w.tp.some(t => c.tp.includes(t)))
+    && (!c.sc.length || c.sc.some(k => w.sc[k] === 3));
+}
+/** いま復習する単語（大事な順）と、まだの単語（大事な順） */
+export function pools(words, prog, cfg, today) {
+  const due = [], fresh = [];
+  for (const w of words) {
+    const p = prog.get(w.id);
+    // 頻出度のしぼりこみは新しい単語だけ。一度覚えた単語は必ず復習に出す
+    if (p && p.s > 0) { if (p.next <= today && matches(w, cfg, { freq: false })) due.push([reviewScore(w, p.s), p.next, w]); }
+    else if (matches(w, cfg)) fresh.push([newScore(w), hash(w.id), w]);
+  }
+  due.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  fresh.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  return { due: due.map(x => x[2]), fresh: fresh.map(x => x[2]) };
+}
+export function buildSession(words, prog, cfg, today) {
+  const { due, fresh } = pools(words, prog, cfg, today);
+  const n = cfg.n;
+  if (cfg.mode === 'review') return due.slice(0, n).map(w => w.id);
+  if (cfg.mode === 'new') return fresh.slice(0, n).map(w => w.id);
+  // おまかせ：復習7割・新しい単語3割。どちらかが足りなければもう片方で埋める
+  let r = Math.min(due.length, Math.ceil(n * 0.7));
+  const f = Math.min(fresh.length, n - r);
+  r = Math.min(due.length, n - f);
+  const R = due.slice(0, r), F = fresh.slice(0, f), out = [];
+  const total = r + f;
+  let fi = 0;
+  for (let i = 0; i < total; i++) {
+    const want = Math.floor(((i + 1) * f) / total);
+    if (fi < want || out.length - fi >= r) out.push(F[fi++]); else out.push(R[out.length - fi]);
+  }
+  return out.map(w => w.id);
+}
+export const rated = (id, s, today) => ({ id, s, last: today, next: today + INTERVAL[s] });
+
+/** 読み込み・復元のとき、新しい記録を残す */
+export function mergeProg(cur, incoming) {
+  const put = [];
+  for (const p of incoming) {
+    const o = cur.get(p.id);
+    if (!o || p.last > o.last) put.push(p);
+  }
+  return put;
+}
+
+// ---------- 単語ページ（Notion の Markdown 書き出し）----------
+const clean = l => l
+  .replace(/\[🎧\]\(.*\)\s*$/u, '')
+  .replace(/^\s*(?:>\s*)?(?:[*\-]\s+)?/, '').replace(/^#{1,6}\s+/, '')
+  .replace(/\*\*/g, '').replace(/`/g, '').trim();
+const HEADS = [
+  ['mean', /^🔖?\s*意味$/u], ['core', /コアイメージ$/], ['native', /ネイティブ感覚$/], ['scene', /使用シーン$/],
+  ['etym', /^\S*\s*語源$/u], ['pron', /^\S*\s*発音$/u], ['ex', /^\S*\s*例文$/u], ['coll', /コロケーション$/], ['visual', /ビジュアル$/],
+  ['rel', /関連語$/], ['syn', /類義語$/], ['ant', /(反意語|対義語)$/], ['der', /派生語$/], ['more', /もっと学ぶ$/],
+  ['topic', /^🔖\s*トピック$/u], ['area', /エリア別英語$/], ['slang', /^🔥?\s*スラング度$/u], ['freq', /頻出度\/難易度$/], ['trend', /年代別トレンド$/],
+];
+export function parsePage(md) {
+  const lines = md.replace(/\r/g, '').split('\n');
+  const title = (lines.find(l => /^# /.test(l)) || '').slice(2).trim();
+  const d = { title, ipa: '', core: '', tree: [], speak: [], hear: [], scene: [], etym: '', ex: [], coll: [], syn: [], ant: [], der: [], note: {} };
+  let sec = '', code = false, sub = '', ex = null, rel = null, tagRun = false;
+  for (const raw of lines) {
+    if (/^\s*(?:[*\-]\s+)?```/.test(raw)) { code = !code; continue; }
+    if (code) { // コアイメージの枝分かれ図
+      const t = raw.replace(/^[\s│]+/, '').trim();
+      let m;
+      if ((m = /^└─\s*▶\ufe0e?\ufe0f?\s*(.+)$/u.exec(t))) { if (d.tree.length) d.tree.at(-1).n = m[1].trim(); }
+      else if ((m = /^[├└]─+\s*(.+)$/u.exec(t))) d.tree.push({ t: m[1].trim(), n: '', e: '' });
+      else if (d.tree.length && (m = /^例[:：]\s*(.+)$/.exec(t))) d.tree.at(-1).e = m[1].trim();
+      continue;
+    }
+    if (/^\s*<\/?aside>/.test(raw)) continue;
+    const l = clean(raw);
+    if (!l || l === 'さらに表示' || /^-{3,}$/.test(l)) continue;
+    const h = HEADS.find(([, re]) => re.test(l) && l.length < 20);
+    if (h) { sec = h[0]; sub = ''; rel = null; if (sec === 'ex') ex = null; continue; }
+    if (sec === 'core') {
+      if (!l.startsWith('■') && !/^\p{Extended_Pictographic}/u.test(l)) d.core += (d.core ? '\n' : '') + l;
+    } else if (sec === 'native') {
+      if (/話す時/.test(l) && l.length < 15) sub = 'speak'; else if (/聞く時/.test(l) && l.length < 15) sub = 'hear';
+      else if (sub) d[sub].push(l);
+    } else if (sec === 'scene') {
+      if (/^■/.test(l)) continue;
+      const m = /^(?:😎|👔)?\s*(カジュアル|フォーマル)な場面[:：]/u.exec(l);
+      if (m) { sub = m[1]; continue; }
+      if (sub) { d.note[sub] = (d.note[sub] ? d.note[sub] + '\n' : '') + l; continue; }
+      if (l.startsWith('「') && d.scene.length && !d.scene.at(-1)[1]) d.scene.at(-1)[1] = l; else d.scene.push([l, '']);
+    } else if (sec === 'etym') d.etym += (d.etym ? '\n' : '') + l;
+    else if (sec === 'pron') { if (l.startsWith('■') && !d.ipa) d.ipa = l.slice(1).trim().replace(/^[/[]|[/\]]$/g, ''); }
+    else if (sec === 'ex') {
+      const isTag = /^\s*(?:[*\-]\s+)?`[^`]+`(\s+`[^`]+`)+\s*$/.test(raw.replace(/\*\*/g, ''));
+      if (isTag) { ex = { tags: [...raw.matchAll(/`([^`]+)`/g)].map(m => m[1]), en: '', ja: '', k: '', kj: '', tips: [] }; d.ex.push(ex); sub = ''; }
+      else if (!ex) continue;
+      else if (l === '型') sub = 'k';
+      else if (/^💡/u.test(l)) ex.tips.push(l.replace(/^💡\s*/u, ''));
+      else if (sub === 'k') { if (!ex.k) ex.k = l; else if (!ex.kj) ex.kj = l; else ex.tips.push(l); }
+      else if (!ex.en) ex.en = l;
+      else if (!ex.ja) ex.ja = l.replace(/^[（(]|[）)]$/g, '');
+    } else if (sec === 'coll') {
+      if (l.startsWith('■')) d.coll.push([l.slice(1).trim(), '']);
+      else if (d.coll.length && !d.coll.at(-1)[1]) d.coll.at(-1)[1] = l.replace(/^[（(]|[）)]$/g, '');
+    } else if (sec === 'syn' || sec === 'ant' || sec === 'der') {
+      const m = /^■\s*(.+?)\s*[（(]([^）)]*)[）)]\s*$/.exec(l);
+      if (m) { rel = [m[1], m[2], '']; d[sec].push(rel); }
+      else if (l.startsWith('■')) { rel = [l.slice(1).trim(), '', '']; d[sec].push(rel); }
+      else if (rel) rel[2] += (rel[2] ? '\n' : '') + l;
+    } else if (sec === 'area' || sec === 'slang') { if (!/^(■|🌍|🇬🇧|🇺🇸)/u.test(l) || l.length > 20) d.note[sec] = (d.note[sec] ? d.note[sec] + '\n' : '') + l; }
+    else if (sec === 'freq') { const m = /^理由[:：]?\s*(.+)$/.exec(l); if (/^■\s*頻出度/.test(l)) sub = 'freq'; else if (/^■\s*難易度/.test(l)) sub = 'level'; else if (sub) d.note[sub] = m ? m[1] : l; }
+  }
+  return d;
+}
+export const hasDetail = d => !!d && (d.ex.length + d.coll.length + d.syn.length + d.speak.length > 0);
+
+// ---------- ZIP（Notion の書き出し。中に ZIP が入っている形にも対応）----------
+export async function* unzip(blob) {
+  const size = blob.size;
+  const tail = new DataView(await blob.slice(Math.max(0, size - 65558)).arrayBuffer());
+  let e = tail.byteLength - 22;
+  while (e >= 0 && tail.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('ZIPとして読めませんでした');
+  let count = tail.getUint16(e + 10, true), cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true);
+  if (count === 0xffff || cdOff === 0xffffffff) { // 大きいZIP（ZIP64）
+    const loc = e - 20;
+    if (loc >= 0 && tail.getUint32(loc, true) === 0x07064b50) {
+      const at = Number(tail.getBigUint64(loc + 8, true));
+      const z = new DataView(await blob.slice(at, at + 56).arrayBuffer());
+      count = Number(z.getBigUint64(32, true)); cdSize = Number(z.getBigUint64(40, true)); cdOff = Number(z.getBigUint64(48, true));
+    }
+  }
+  const cd = new DataView(await blob.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dec = new TextDecoder();
+  for (let p = 0, k = 0; k < count && cd.getUint32(p, true) === 0x02014b50; k++) {
+    const method = cd.getUint16(p + 10, true), nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    let cs = cd.getUint32(p + 20, true), us = cd.getUint32(p + 24, true), off = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, p + 46, nl));
+    for (let x = p + 46 + nl, end = x + xl; x + 4 <= end;) {
+      const id = cd.getUint16(x, true), len = cd.getUint16(x + 2, true);
+      if (id === 1) { let y = x + 4; if (us === 0xffffffff) { us = Number(cd.getBigUint64(y, true)); y += 8; } if (cs === 0xffffffff) { cs = Number(cd.getBigUint64(y, true)); y += 8; } if (off === 0xffffffff) off = Number(cd.getBigUint64(y, true)); }
+      x += 4 + len;
+    }
+    p += 46 + nl + xl + cl;
+    if (name.endsWith('/')) continue;
+    yield {
+      name, size: us,
+      async blob() {
+        const h = new DataView(await blob.slice(off, off + 30).arrayBuffer());
+        const s = off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+        const body = blob.slice(s, s + cs);
+        if (method === 0) return body;
+        if (method !== 8) throw new Error('対応していない圧縮形式です');
+        return new Response(body.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      },
+    };
+  }
+}
+
+// ---------- 1行1件の自前形式（読み込み用ファイル・バックアップ）----------
+export async function* readLines(blob) {
+  const magic = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  let st = blob.stream();
+  if (magic[0] === 0x1f && magic[1] === 0x8b) st = st.pipeThrough(new DecompressionStream('gzip'));
+  const rd = st.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done) break;
+    buf += value;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { if (i) yield buf.slice(0, i); buf = buf.slice(i + 1); }
+  }
+  if (buf.trim()) yield buf;
+}
+
+/**
+ * どんなファイルでも受け取り口は1つ。sink に { deck(name, words), prog(list), detail(list), meta(obj) } を渡す。
+ * 戻り値: 読めた種類の数
+ */
+export async function importFile(file, sink, name = file.name || '') {
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  if (head[0] === 0x50 && head[1] === 0x4b) {
+    let n = 0, batch = [];
+    const flush = async () => { if (batch.length) { await sink.detail(batch); batch = []; } };
+    for await (const e of unzip(file)) {
+      const low = e.name.toLowerCase();
+      if (low.endsWith('.zip') || low.endsWith('.csv')) {
+        // Notion は「名前.csv」と「名前_all.csv」の2つを出す。全部入りの方だけでよいが、片方しか無いこともあるので両方読む
+        n += await importFile(await e.blob(), sink, e.name);
+      } else if (low.endsWith('.md')) {
+        const d = parsePage(await (await e.blob()).text());
+        if (!d.title || !hasDetail(d)) continue;
+        batch.push({ deck: deckName(e.name.split('/').slice(-2, -1)[0] || e.name), w: d.title, d });
+        n++;
+        if (batch.length >= 200) await flush();
+      }
+    }
+    await flush();
+    return n;
+  }
+  if (/\.csv$/i.test(name)) {
+    const r = fromCSV(await file.text(), name);
+    if (!r) return 0;
+    await sink.deck(r.deck, r.words); await sink.prog(r.prog);
+    return 1;
+  }
+  if (/\.md$/i.test(name)) {
+    const d = parsePage(await file.text());
+    if (!d.title || !hasDetail(d)) return 0;
+    await sink.detail([{ deck: '', w: d.title, d }]);
+    return 1;
+  }
+  let ok = 0, words = [], prog = [], det = [], deck = '';
+  const flush = async () => {
+    if (words.length) await sink.deck(deck, words);
+    if (prog.length) await sink.prog(prog);
+    if (det.length) await sink.detail(det);
+    words = []; prog = []; det = [];
+  };
+  for await (const line of readLines(file)) {
+    let o;
+    try { o = JSON.parse(line); } catch { if (!ok) return 0; continue; }
+    if (o.vocabank) { ok = 1; await sink.meta?.(o); continue; }
+    if (!ok) return 0;
+    if (o.deck && !o.d) { await flush(); deck = o.deck; }
+    else if (o.p) prog.push(o.p);
+    else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
+    else if (o.w) words.push(o);
+  }
+  await flush();
+  return ok;
+}
