@@ -189,8 +189,7 @@ function pane(tab, w, d) {
   if (tab === 'feel') return `${d.core ? `<h3>コアイメージ</h3><p class="tip">${esc(d.core)}</p>` : ''}${d.tree.map(t => `<div class="it"><b>${esc(t.t)}</b><p class="tip">${esc(t.n)}</p>${t.e ? `<div class="en">${esc(t.e)}</div>` : ''}</div>`).join('')}${[['話すとき', d.speak], ['聞くとき', d.hear]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(t => `<p class="tip">${esc(t)}</p>`).join('')}`).join('')}${d.scene.length ? `<h3>使う場面</h3>${d.scene.map(([a, b]) => `<div class="it"><b>${esc(a)}</b><p class="tip">${esc(b)}</p></div>`).join('')}` : ''}`;
   const n = d?.note || {}, row = (k, v, note) => (v ? `<div class="kv"><span>${k}</span><div>${esc(v)}${note ? `<p class="tip">${esc(note)}</p>` : ''}</div></div>` : '');
   return `${d?.etym ? `<h3>語源</h3><p class="tip">${esc(d.etym)}</p>` : ''}<div class="fit">${w.sc.map((v, i) => `<div><b>${MARK[v]}</b>${FIT[i]}</div>`).join('')}</div>${links(w)}
-  ${row('頻出度', L.FREQ[w.f], n.freq)}${row('難易度', `${L.LEVELS[w.lv]}（${L.LEVEL_NOTE[w.lv]}）`, n.level)}${row('スラング度', '★'.repeat(w.sl) + '☆'.repeat(5 - w.sl), n.slang)}${row('トピック', w.tp.join('　'))}${row('地域', ['グローバル共通', 'アメリカ英語', 'イギリス英語'][w.ar], n.area)}${row('カジュアル', n['カジュアル'])}${row('フォーマル', n['フォーマル'])}
-  ${S.detN ? '' : '<p class="tip">例文・連語・関連語は、Notionから書き出したファイルを「設定」で読み込むと、ここに出ます。</p>'}`;
+  ${row('頻出度', L.FREQ[w.f], n.freq)}${row('難易度', `${L.LEVELS[w.lv]}（${L.LEVEL_NOTE[w.lv]}）`, n.level)}${row('スラング度', '★'.repeat(w.sl) + '☆'.repeat(5 - w.sl), n.slang)}${row('トピック', w.tp.join('　'))}${row('地域', ['グローバル共通', 'アメリカ英語', 'イギリス英語'][w.ar], n.area)}${row('カジュアル', n['カジュアル'])}${row('フォーマル', n['フォーマル'])}`;
 }
 function drawDetail(root, w, d) {
   const box = $('.det', root), m = $('.more', root);
@@ -200,7 +199,7 @@ function drawDetail(root, w, d) {
   const has = { ex: d?.ex.length, coll: d?.coll.length, rel: d && d.syn.length + d.ant.length + d.der.length, feel: d && d.speak.length + d.hear.length + d.scene.length + d.tree.length, info: 1 };
   const tabs = TABS.filter(([k]) => has[k]);
   const t = has[S.set.tab] ? S.set.tab : tabs[0][0];
-  box.innerHTML = `<div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === t}">${n}</button>`).join('')}</div><div class="pane">${pane(t, w, d)}</div>`;
+  box.innerHTML = `${tabs.length > 1 ? `<div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === t}">${n}</button>`).join('')}</div>` : ''}<div class="pane">${pane(t, w, d)}</div>`;
 }
 /** 答えの中のボタン（発音・くわしく・タブ・日本語を見る） */
 function wireAnswer(root, w, d) {
@@ -522,7 +521,7 @@ function openSettings() {
   <h4>文字の大きさ</h4>${seg('size', [['m', '標準'], ['l', '大きい']], v.size)}
   <h4>発音を自動で流す</h4>${seg('sound', [['ans', '答えのとき'], ['ask', '問題のとき'], ['off', '流さない']], v.sound)}
   <h4>答えの出し方</h4>${seg('answer', [['both', '日本語も出す'], ['en', 'まず英語だけ']], v.answer)}
-  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}<div class="set">例文・連語など<span>${S.detN ? `${S.detN.toLocaleString()}語分` : 'まだ入っていません'}</span></div>${S.key || DEMO ? '' : '<button class="cta b" data-a="key">合言葉で自動にする</button>'}<button class="cta b" data-a="in">ファイルを読み込む</button>
+  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}${S.detN ? `<div class="set">例文・連語など<span>${S.detN.toLocaleString()}語分</span></div>` : ''}${S.key || DEMO ? '' : '<button class="cta b" data-a="key">合言葉で自動にする</button>'}<button class="cta b" data-a="in">ファイルを読み込む</button>
   <h4>学習の記録</h4><p class="tip" style="margin:0 0 .6rem">記録はこの端末の中だけにあります。機種変更や故障に備えて、ときどき書き出してください。戻すときは、上の「ファイルを読み込む」で選びます。</p><div class="set">最後に書き出した日<span>${ago === null ? 'まだありません' : ago === 0 ? 'きょう' : `${ago}日前`}</span></div><button class="cta b" data-a="out">記録を書き出す</button></div>
   <div class="foot"><button class="cta b" data-back>もどる</button></div>`);
   e.onclick = ev => {
