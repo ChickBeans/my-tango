@@ -35,6 +35,7 @@ const DB = {
   get(s, id) { return this.db ? this.run(s, 'readonly', o => o.get(id)) : Promise.resolve(this.mem[s].get(id)); },
   all(s) { return this.db ? this.run(s, 'readonly', o => o.getAll()) : Promise.resolve([...this.mem[s].values()]); },
   put(s, list) { if (!this.db) { list.forEach(x => this.mem[s].set(x.id, x)); return Promise.resolve(); } return this.run(s, 'readwrite', o => { list.forEach(x => o.put(x)); }); },
+  count(s) { return this.db ? this.run(s, 'readonly', o => o.count()) : Promise.resolve(this.mem[s].size); },
   del(s, id) { if (!this.db) { this.mem[s].delete(id); return Promise.resolve(); } return this.run(s, 'readwrite', o => { o.delete(id); }); },
 };
 const save = (s, list) => DB.put(s, list).catch(() => toast('保存できませんでした。端末の空き容量を確認してください'));
@@ -301,16 +302,58 @@ function drawDone(F) {
 // ---------- はじめて ----------
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-let skipInstall = false;
+let skipInstall = false, byFile = false;
+const linkKey = () => decodeURIComponent((location.hash.match(/^#k=([^&]+)/) || [])[1] || '');
 function drawSetup(F) {
   F.className = 'done';
+  const lk = linkKey();
   if (isIOS() && !standalone() && !skipInstall) {
-    F.innerHTML = `<div class="stage"><div class="card"><div class="big">まず、ホーム画面に<br>追加してください</div><p class="mu" style="margin-top:.6rem">学習の記録が消えにくくなり、画面も広く使えます。</p><ol class="steps"><li><span>Safariの共有ボタン ${I.share} を押す</span></li><li><span>「ホーム画面に追加」を選ぶ</span></li><li><span>ホーム画面のアイコンから開き直す</span></li></ol></div></div><div class="thumb"><button class="cta t">追加せずに使う（おすすめしません）</button></div>`;
-    $('.cta', F).onclick = () => { skipInstall = true; draw(); };
+    F.innerHTML = `<div class="stage"><div class="card"><div class="big">まず、ホーム画面に<br>追加してください</div><p class="mu" style="margin-top:.6rem">学習の記録が消えにくくなり、画面も広く使えます。</p><ol class="steps"><li><span>Safariの共有ボタン ${I.share} を押す</span></li><li><span>「ホーム画面に追加」を選ぶ</span></li><li><span>ホーム画面のアイコンから開き直す</span></li></ol></div></div><div class="thumb">${lk ? '<button class="cta" data-a="copy">合言葉をコピー</button>' : ''}<button class="cta t" data-a="skip">追加せずに使う（おすすめしません）</button></div>`;
+    $('.thumb', F).onclick = async e => {
+      const a = e.target.closest('button')?.dataset.a;
+      if (a === 'skip') { skipInstall = true; draw(); }
+      else if (a === 'copy') toast(await navigator.clipboard.writeText(lk).then(() => 'コピーしました。ホーム画面のアイコンから開いて貼り付けます', () => 'コピーできませんでした'));
+    };
+    return;
+  }
+  if (pack.ver && !byFile) {
+    F.innerHTML = `<div class="stage"><div class="card"><div class="big">合言葉を<br>入れてください</div><p class="mu" style="margin-top:.6rem">最初の1回だけです。単語データは自動で入ります。</p><div class="search" style="margin-top:1.4rem"><input class="en" type="text" enterkeyhint="go" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="合言葉" aria-label="合言葉"></div></div></div><div class="thumb"><button class="cta" data-a="go">はじめる</button><button class="cta t" data-a="file">ファイルから読み込む</button></div>`;
+    const inp = $('input', F), go = () => { inp.blur(); unlock(inp.value); };
+    inp.onkeydown = e => { if (e.key === 'Enter') go(); };
+    $('.thumb', F).onclick = e => { const a = e.target.closest('button')?.dataset.a; if (a === 'go') go(); else if (a === 'file') { byFile = true; draw(); } };
+    if (lk && !pack.tried) { pack.tried = true; inp.value = lk; go(); } // リンクから開いたときは、入力もいらない
     return;
   }
   F.innerHTML = `<div class="stage"><div class="card"><div class="big">単語データを<br>読み込みます</div><p class="mu" style="margin-top:.6rem">最初の1回だけです。データはこの端末の中だけに保存され、外には送られません。</p><ol class="steps"><li><span>下のボタンを押す</span></li><li><span>単語データのファイルを選ぶ</span></li></ol></div></div><div class="thumb"><button class="cta">ファイルを選ぶ</button></div>`;
   $('.cta', F).onclick = pickFiles;
+}
+
+// ---------- 公開ページに置いた、鍵つきの単語データ ----------
+const pack = { ver: '', tried: false, busy: false };
+async function checkPack() {
+  try { const r = await fetch('data.ver', { cache: 'no-store' }); const t = r.ok ? (await r.text()).trim() : ''; pack.ver = /^[0-9a-f]{16}$/.test(t) ? t : ''; } catch { pack.ver = ''; }
+}
+async function getPack(key) {
+  const r = await fetch(`data.bin?${pack.ver}`);
+  if (!r.ok) throw new Error('data.bin ' + r.status);
+  return L.openPack(await r.arrayBuffer(), key);
+}
+async function unlock(key) {
+  if (pack.busy) return;
+  if (L.keyText(key).length < 20) { toast('合言葉は、英数字20文字です'); return; }
+  pack.busy = true; toast('単語データを取り込んでいます');
+  try {
+    const buf = await getPack(key);
+    if (!buf) { toast('合言葉が違うようです'); return; }
+    if (await load([new File([buf], 'data.json.gz')], { auto: true })) { $('#toast').classList.remove('on'); S.key = true; kv('key', L.keyText(key)); kv('packVer', pack.ver); }
+  } catch (e) { console.warn(e); toast('取り込めませんでした。電波のよい所で、もう一度お試しください'); } finally { pack.busy = false; }
+}
+/** 単語データが新しくなっていたら、裏で入れ替える（学習の記録はそのまま） */
+async function refreshPack(key, have) {
+  if (!key) return;
+  await checkPack();
+  if (!pack.ver || pack.ver === have) return;
+  try { const buf = await getPack(key); if (buf && await load([new File([buf], 'data.json.gz')], { quiet: true })) { kv('packVer', pack.ver); toast('単語データを新しくしました'); } } catch (e) { console.warn(e); }
 }
 
 // ---------- 読み込み・書き出し ----------
@@ -320,8 +363,9 @@ function pickFiles() {
   i.onchange = () => { if (i.files.length) load([...i.files]); i.remove(); };
   document.body.append(i); i.click();
 }
-async function load(files) {
-  const e = openLayer('<div class="body"><div class="card"><div class="big">読み込んでいます</div><p class="mu" id="ld" style="margin-top:.6rem">このまま少しお待ちください</p></div></div>');
+/** auto: 終わったらそのまま1問目へ ／ quiet: 画面を出さずに裏で入れ替える */
+async function load(files, { auto, quiet } = {}) {
+  const e = quiet ? document.createElement('div') : openLayer('<div class="body"><div class="card"><div class="big">読み込んでいます</div><p class="mu" id="ld" style="margin-top:.6rem">このまま少しお待ちください</p></div></div>');
   const tell = t => { const x = $('#ld', e); if (x) x.textContent = t; };
   let words = 0, progs = 0, dets = 0, ok = 0;
   const bad = [], pend = [];
@@ -353,13 +397,17 @@ async function load(files) {
     try { const n = await L.importFile(f, sink); if (n) ok++; else bad.push(f.name); } catch (err) { console.error(err); bad.push(f.name); }
   }
   try { if (pend.length) await putDet(pend.splice(0)); } catch (err) { console.error(err); bad.push('例文など（空き容量が足りないかもしれません）'); }
-  if (dets) { S.detN = (S.detN || 0) + dets; detCache.clear(); await kv('detN', S.detN); }
+  if (dets) { S.detN = await DB.count('det'); detCache.clear(); await kv('detN', S.detN); }
   navigator.storage?.persist?.().catch(() => {});
-  if (ok) { newSession(); }
+  if (ok && !(quiet && S.sess)) newSession();
+  if (quiet) return ok;
+  const go = () => { while (stack.length > 1) stack.shift()(); back(); draw(); };
+  if (auto && ok && !bad.length) { go(); return ok; }
   const msg = ok ? [words && `${words.toLocaleString()}語`, dets && `例文など ${dets.toLocaleString()}語分`, progs && `学習の記録 ${progs.toLocaleString()}件`].filter(Boolean).join('、') || '新しい内容はありませんでした' : '';
   $('.body', e).innerHTML = `<div class="card"><div class="big">${ok ? '読み込みました' : '読み込めませんでした'}</div><p class="mu" style="margin-top:.6rem">${esc(msg)}</p>${bad.length ? `<p class="tip">読めなかったもの：${esc(bad.join('、'))}\nVocabankの単語データ、Notionの書き出し（ZIP・CSV）、このアプリの記録ファイルが読めます。</p>` : ''}</div>`;
   e.insertAdjacentHTML('beforeend', `<div class="foot"><button class="cta">${ok ? 'はじめる' : 'もどる'}</button></div>`);
-  $('.foot .cta', e).onclick = () => { while (stack.length > 1) stack.shift()(); back(); draw(); };
+  $('.foot .cta', e).onclick = go;
+  return ok;
 }
 async function exportProg() {
   const lines = [JSON.stringify({ vocabank: 1, kind: 'backup', at: today(), log: S.log, cfg: S.cfg }), ...[...S.prog.values()].map(p => JSON.stringify({ p }))];
@@ -474,13 +522,13 @@ function openSettings() {
   <h4>文字の大きさ</h4>${seg('size', [['m', '標準'], ['l', '大きい']], v.size)}
   <h4>発音を自動で流す</h4>${seg('sound', [['ans', '答えのとき'], ['ask', '問題のとき'], ['off', '流さない']], v.sound)}
   <h4>答えの出し方</h4>${seg('answer', [['both', '日本語も出す'], ['en', 'まず英語だけ']], v.answer)}
-  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}<div class="set">例文・連語など<span>${S.detN ? `${S.detN.toLocaleString()}語分` : 'まだ入っていません'}</span></div><button class="cta b" data-a="in">ファイルを読み込む</button>
+  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}<div class="set">例文・連語など<span>${S.detN ? `${S.detN.toLocaleString()}語分` : 'まだ入っていません'}</span></div>${S.key || DEMO ? '' : '<button class="cta b" data-a="key">合言葉で自動にする</button>'}<button class="cta b" data-a="in">ファイルを読み込む</button>
   <h4>学習の記録</h4><p class="tip" style="margin:0 0 .6rem">記録はこの端末の中だけにあります。機種変更や故障に備えて、ときどき書き出してください。戻すときは、上の「ファイルを読み込む」で選びます。</p><div class="set">最後に書き出した日<span>${ago === null ? 'まだありません' : ago === 0 ? 'きょう' : `${ago}日前`}</span></div><button class="cta b" data-a="out">記録を書き出す</button></div>
   <div class="foot"><button class="cta b" data-back>もどる</button></div>`);
   e.onclick = ev => {
     const b = ev.target.closest('button'); if (!b) return;
     if (b.dataset.k) { v[b.dataset.k] = b.dataset.v; kv('set', v); applySet(); syncPressed(e, v); if (b.dataset.k === 'size') draw(); }
-    else if (b.dataset.a === 'in') pickFiles(); else if (b.dataset.a === 'out') exportProg(); else if ('back' in b.dataset) back();
+    else if (b.dataset.a === 'in') pickFiles(); else if (b.dataset.a === 'key') { const t = prompt('合言葉を入れてください'); if (t) checkPack().then(() => (pack.ver ? unlock(t) : toast('いまは取り込めません。電波のよい所でお試しください'))); } else if (b.dataset.a === 'out') exportProg(); else if ('back' in b.dataset) back();
   };
 }
 
@@ -500,13 +548,20 @@ async function boot() {
   if (!DEMO) await DB.open();
   const [k, decks, prog] = await Promise.all([DB.all('kv'), DB.all('decks'), DB.all('prog')]);
   const g = Object.fromEntries(k.map(x => [x.id, x.v]));
-  Object.assign(S.set, g.set); S.cfg = { ...L.DEFAULT_CFG, ...g.cfg }; S.log = g.log || {}; S.detN = g.detN || 0; S.backup = g.backup || 0;
+  Object.assign(S.set, g.set); S.cfg = { ...L.DEFAULT_CFG, ...g.cfg }; S.log = g.log || {}; S.detN = g.detN || 0; S.backup = g.backup || 0; S.key = !!g.key;
   S.decks = decks.sort((a, b) => ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(a.id) - ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(b.id)); indexWords();
   S.prog = new Map(prog.map(p => [p.id, p]));
   applySet();
+  if (linkKey()) $('link[rel=manifest]')?.remove(); // 合言葉つきのまま、ホーム画面に追加できるようにする
   if (DEMO) await L.importFile(new Blob([window.__DEMO__]), { deck: (id, w) => { S.decks.push({ id, words: w }); }, prog: l => l.forEach(p => S.prog.set(p.id, p)), detail: async l => { const o = l.map(x => ({ id: `${x.deck}:${x.w}`, d: x.d })); await DB.put('det', o); S.detN += o.length; } }).then(indexWords);
   if (S.words.length) { const s = g.sess; if (s && s.day === today() && s.q.every(id => S.by.has(id))) S.sess = s; else newSession(); }
+  if (!DEMO && !S.words.length) await checkPack();
   await draw();
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEMO) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  if (!DEMO && S.words.length) refreshPack(g.key, g.packVer);
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEMO) {
+    const had = navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !S.on && !stack.length && S.words.length) location.reload(); }); // アプリが新しくなったら、学習中でなければ入れ替える
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  }
 }
 boot();

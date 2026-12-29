@@ -387,3 +387,16 @@ export async function importFile(file, sink, name = file.name || '') {
   await flush();
   return ok;
 }
+
+// ---------- 鍵つきの単語データ（合言葉がないと読めない）----------
+/** 合言葉のゆれ（大文字・空白・ハイフン・見間違えやすい文字）をそろえる */
+export const keyText = s => String(s).normalize('NFKC').toLowerCase().replace(/[^0-9a-z]/g, '').replace(/o/g, '0').replace(/[il]/g, '1');
+export async function packKey(text, salt) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyText(text)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 200000 }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+/** 鍵を開ける。合言葉が違えば null */
+export async function openPack(buf, text) {
+  const b = new Uint8Array(buf);
+  try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(16, 28) }, await packKey(text, b.slice(0, 16)), b.slice(28)); } catch { return null; }
+}
