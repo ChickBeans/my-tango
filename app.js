@@ -43,8 +43,8 @@ const save = (s, list) => DB.put(s, list).catch(() => toast('保存できませ�
 // ---------- 状態 ----------
 const S = {
   decks: [], words: [], by: new Map(), prog: new Map(), detN: 0,
-  set: { theme: 'auto', size: 'm', sound: 'ans', answer: 'both', tab: 'ex' }, cfg: { ...L.DEFAULT_CFG }, log: {}, backup: 0,
-  sess: null, shown: false, on: false, lockUntil: 0, open: false,
+  set: { theme: 'auto', size: 'm', sound: 'ans', answer: 'both', tab: 'ex', play: 'quiz', fx: 'on' }, cfg: { ...L.DEFAULT_CFG }, log: {}, backup: 0,
+  sess: null, qz: null, pick: null, shown: false, on: false, lockUntil: 0, open: false,
 };
 const kv = (id, v) => save('kv', [{ id, v }]);
 const today = () => L.dayOf();
@@ -76,6 +76,33 @@ function say(text, area) {
   if (v) u.voice = v;
   u.rate = 0.95;
   ss.speak(u);
+}
+
+// ---------- 効果音（音声ファイルは使わず、その場で鳴らす）----------
+let ac;
+function fx(kind, n = 1) {
+  if (S.set.fx === 'off') return;
+  try {
+    ac ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state !== 'running') ac.resume();
+    const t = ac.currentTime, hz = k => 523.25 * 2 ** (k / 12);
+    const note = (f, at, len, vol, type = 'triangle') => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = type; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(vol, t + at + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + at + len);
+      o.connect(g).connect(ac.destination); o.start(t + at); o.stop(t + at + len + 0.02);
+    };
+    if (kind === 'ok') { const k = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24][Math.min(n - 1, 10)]; note(hz(k), 0, 0.16, 0.15); note(hz(k + 7), 0.07, 0.3, 0.12); } // 連続するほど高くなる
+    else if (kind === 'no') note(196, 0, 0.22, 0.1, 'sine');
+    else [0, 4, 7, 12].forEach((k, i) => note(hz(k), i * 0.09, 0.42, 0.12));
+  } catch { /* 音が出せない環境 */ }
+}
+/** 節目の紙ふぶき */
+function burst() {
+  if (matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const b = document.createElement('div'); b.className = 'burst';
+  b.innerHTML = Array.from({ length: 26 }, (_, i) => `<i style="--x:${Math.round(Math.cos(i * 2.4) * (60 + (i * 37) % 130))}px;--y:${-Math.round(70 + (i * 53) % 210)}px;--r:${(i * 97) % 360}deg;--c:var(--c${1 + (i % 4)});--d:${(i % 5) * 18}ms"></i>`).join('');
+  document.body.append(b); setTimeout(() => b.remove(), 1300);
 }
 
 // ---------- 画面の重なりと「戻る」----------
@@ -112,8 +139,24 @@ const cur = () => word(S.sess?.q[S.sess.i]);
 const finished = () => S.sess && S.sess.q.length > 0 && S.sess.i >= S.sess.q.length;
 
 function start() { if (S.on) return; S.on = true; keepAwake(true); pushBack(pause); }
-function pause() { S.on = false; S.shown = false; S.open = false; keepAwake(false); speechSynthesis?.cancel?.(); draw(); }
+function pause() { S.on = false; S.shown = false; S.pick = null; S.qz = null; S.open = false; keepAwake(false); speechSynthesis?.cancel?.(); draw(); }
 
+const quizOn = () => S.set.play !== 'card';
+/** クイズに答える。i=-1 は「わからない」 */
+function choose(i) {
+  const z = S.qz, w = cur(), ss = S.sess;
+  if (S.shown || !w || z?.id !== w.id || performance.now() < S.lockUntil) return;
+  const live = S.on, ms = performance.now() - z.t0, o = z.opts[i], ok = !!o?.ok, prev = S.prog.get(w.id);
+  // 出す日を自動で決める：早く正解=瞬発クリア以上、考えて正解=インプット済、まちがい=インプット中。はじめての単語は、まぐれもあるので控えめに
+  const sug = !ok ? 1 : !prev ? 2 : !live || ms < (z.type === 'fill' ? 9000 : 5500) ? Math.max(3, prev.s) : 2;
+  start();
+  S.pick = { ok, sug, n: prev ? 0 : 1, o: ok ? null : o, c: ok ? L.combo(ss.res) + 1 : 0 };
+  S.shown = true; S.lockUntil = performance.now() + 280;
+  fx(ok ? 'ok' : 'no', S.pick.c);
+  if (S.set.sound === 'ans') say(w.w, w.ar);
+  draw();
+  if (S.pick.c && S.pick.c % 5 === 0) burst();
+}
 function reveal() {
   if (S.shown || !cur()) return;
   start(); S.shown = true; S.lockUntil = performance.now() + 280; // 連打で評価まで押してしまうのを防ぐ
@@ -128,17 +171,18 @@ function setRate(id, s) {
 function rate(s) {
   const w = cur();
   if (!w || !S.shown || performance.now() < S.lockUntil) return;
-  const ss = S.sess;
+  const ss = S.sess, mark = { ok: S.pick ? S.pick.ok : s > 1, n: S.pick ? S.pick.n : S.prog.has(w.id) ? 0 : 1 };
+  S.pick = null;
   if (ss.mode === 'retry') { // もう一度：予定日は変えず、覚えるまで回す
     if (s === 1) ss.q.push(w.id);
-    ss.res.push({ id: w.id, s, retry: 1 });
+    ss.res.push({ id: w.id, s, retry: 1, ...mark });
   } else {
-    ss.res.push({ id: w.id, s, prev: setRate(w.id, s) });
+    ss.res.push({ id: w.id, s, prev: setRate(w.id, s), ...mark });
     S.log[today()] = (S.log[today()] || 0) + 1; kv('log', S.log);
   }
   ss.i++; S.shown = false; S.open = false; saveSess();
-  if (finished()) { keepAwake(false); speechSynthesis?.cancel?.(); if (S.on) back(); else draw(); return; }
-  if (S.set.sound === 'ask') say(cur().w, cur().ar);
+  if (finished()) { keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); if (S.on) back(); else draw(); burst(); return; }
+  if (S.set.sound === 'ask' && !quizOn()) say(cur().w, cur().ar);
   draw();
 }
 function undo() {
@@ -149,7 +193,7 @@ function undo() {
     if (r.prev) { S.prog.set(r.id, r.prev); save('prog', [r.prev]); } else { S.prog.delete(r.id); DB.del('prog', r.id); }
     S.log[today()] = Math.max(0, (S.log[today()] || 1) - 1); kv('log', S.log);
   }
-  ss.i--; saveSess(); start(); S.shown = true; S.lockUntil = performance.now() + 280; draw();
+  ss.i--; saveSess(); start(); S.pick = null; S.shown = true; S.lockUntil = performance.now() + 280; draw();
 }
 
 // ---------- 答えの中身 ----------
@@ -161,6 +205,9 @@ const hl = (t, w) => { // 例文の中の見出し語に下線
 // 「気に／しないで」のような変な所で折り返さないよう、読点ごとのまとまりで改行する
 const comma = t => t.replace(/(\D),\s*(?!\d)/g, '$1、');
 const phrase = t => (t.length > 42 ? esc(comma(t)) : (comma(t).match(/[^、;；]+[、;；]*\s*/g) || [t]).map(x => `<span class="ph">${esc(x)}</span>`).join(''));
+/** 例文。[ ] で印をつけた部分が見出し語 */
+const exHTML = (e, w) => (e.mk ? esc(e.mk).replace(/\[([^\]]+)\]/g, '<u>$1</u>') : hl(e.en, w.w));
+const blankHTML = e => esc(e.mk).replace(/\[([^\]]+)\]/g, '<span class="blank" aria-label="空欄"></span>');
 function meaningHTML(w) {
   return L.senses(w).map((b, k, all) => {
     const one = b.items.length === 1;
@@ -174,8 +221,8 @@ function answerHTML(w, d) {
   const sub = pos || d?.ipa || w.ar;
   return `<div class="sub ${sub ? '' : 'no'}">${pos ? `<span>${esc(pos)}</span>` : ''}${d?.ipa ? `<span>${esc(d.ipa)}</span>` : ''}${w.ar ? `<span>${['', 'アメリカ英語', 'イギリス英語'][w.ar]}</span>` : ''}</div>
   <div class="mean ${S.set.answer === 'en' ? 'hideja' : ''}">${meaningHTML(w)}</div>
+  ${e ? `<div class="ex1">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div></div>` : ''}
   ${w.core || w.emo ? `<div class="core">${esc(w.core)}${w.emo ? `<span class="emo">${esc(w.emo)}</span>` : ''}</div>` : ''}
-  ${e ? `<div class="ex1">${sayBtn(e.en, w, hl(e.en, w.w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div></div>` : ''}
   <button class="more" aria-expanded="${S.open}">くわしく${I.down}</button><div class="det"></div>`;
 }
 const q = encodeURIComponent;
@@ -183,7 +230,7 @@ const MARK = ['×', '△', '○', '◎'], FIT = ['フォーマル', 'カジュ�
 const TABS = [['ex', '例文'], ['coll', '連語'], ['rel', '関連語'], ['feel', '感覚'], ['info', '語源・情報']];
 const links = w => `<div class="links"><a target="_blank" rel="noopener noreferrer" href="https://www.google.co.jp/search?q=${q(w.w)}&hl=en&tbm=isch">画像</a><a target="_blank" rel="noopener noreferrer" href="https://youglish.com/pronounce/${q(w.w)}/english?">YouGlish</a><a target="_blank" rel="noopener noreferrer" href="https://www.playphrase.me/#/search?q=${q(w.w)}">洋画</a><a target="_blank" rel="noopener noreferrer" href="https://dictionary.reverso.net/english-definition/${q(w.w)}#translation=japanese">辞書</a></div>`;
 function pane(tab, w, d) {
-  if (tab === 'ex') return d.ex.map(e => `<div class="it">${sayBtn(e.en, w, hl(e.en, w.w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div>${e.k ? `<div class="kata"><i>型</i><b class="en">${esc(e.k)}</b><span>${esc(e.kj)}</span></div>` : ''}${e.tips.map(t => `<p class="tip">${esc(t)}</p>`).join('')}</div>`).join('');
+  if (tab === 'ex') return d.ex.map(e => `<div class="it">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div>${e.k ? `<div class="kata"><i>型</i><b class="en">${esc(e.k)}</b><span>${esc(e.kj)}</span></div>` : ''}${e.tips.map(t => `<p class="tip">${esc(t)}</p>`).join('')}</div>`).join('');
   if (tab === 'coll') return d.coll.map(([a, b]) => sayBtn(a, w, `<div><b class="en">${hl(a, w.w)}</b><span>${esc(b)}</span></div>${I.speak}`, 'pr')).join('') + `<h3>本物の使われ方を見る</h3>${links(w)}`;
   if (tab === 'rel') return [['似ている言葉', d.syn], ['反対の言葉', d.ant], ['仲間の言葉', d.der]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(([a, b, t]) => `<div class="it">${sayBtn(a, w, `<b>${esc(a)}</b>　${esc(b)}${I.speak}`, 's en')}<p class="tip">${esc(t)}</p></div>`).join('')}`).join('');
   if (tab === 'feel') return `${d.core ? `<h3>コアイメージ</h3><p class="tip">${esc(d.core)}</p>` : ''}${d.tree.map(t => `<div class="it"><b>${esc(t.t)}</b><p class="tip">${esc(t.n)}</p>${t.e ? `<div class="en">${esc(t.e)}</div>` : ''}</div>`).join('')}${[['話すとき', d.speak], ['聞くとき', d.hear]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(t => `<p class="tip">${esc(t)}</p>`).join('')}`).join('')}${d.scene.length ? `<h3>使う場面</h3>${d.scene.map(([a, b]) => `<div class="it"><b>${esc(a)}</b><p class="tip">${esc(b)}</p></div>`).join('')}` : ''}`;
@@ -196,7 +243,7 @@ function drawDetail(root, w, d) {
   m.setAttribute('aria-expanded', S.open);
   if (!S.open) { box.innerHTML = ''; m.innerHTML = `くわしく${I.down}`; return; }
   m.innerHTML = 'とじる';
-  const has = { ex: d?.ex.length, coll: d?.coll.length, rel: d && d.syn.length + d.ant.length + d.der.length, feel: d && d.speak.length + d.hear.length + d.scene.length + d.tree.length, info: 1 };
+  const has = { ex: d?.ex.length > 1 || d?.ex[0]?.k, coll: d?.coll.length, rel: d && d.syn.length + d.ant.length + d.der.length, feel: d && d.speak.length + d.hear.length + d.scene.length + d.tree.length, info: 1 };
   const tabs = TABS.filter(([k]) => has[k]);
   const t = has[S.set.tab] ? S.set.tab : tabs[0][0];
   box.innerHTML = `${tabs.length > 1 ? `<div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === t}">${n}</button>`).join('')}</div>` : ''}<div class="pane">${pane(t, w, d)}</div>`;
@@ -213,10 +260,11 @@ function wireAnswer(root, w, d) {
   };
   if (S.open) drawDetail(root, w, d);
 }
+const fill = d => d && { ipa: '', core: '', tree: [], speak: [], hear: [], scene: [], etym: '', coll: [], syn: [], ant: [], der: [], note: {}, ...d, ex: (d.ex || []).map(e => ({ tags: [], k: '', kj: '', tips: [], ...e })) };
 const detCache = new Map();
 async function detail(id) {
   if (!S.detN || !id) return null;
-  if (!detCache.has(id)) { detCache.set(id, (await DB.get('det', id).catch(() => null))?.d || null); if (detCache.size > 60) detCache.delete(detCache.keys().next().value); }
+  if (!detCache.has(id)) { detCache.set(id, fill((await DB.get('det', id).catch(() => null))?.d) || null); if (detCache.size > 60) detCache.delete(detCache.keys().next().value); }
   return detCache.get(id);
 }
 
@@ -253,25 +301,49 @@ async function draw() {
   if (finished()) return drawDone(F);
   const w = cur();
   if (!w) return drawEmpty(F);
-  const ss = S.sess, shown = S.shown;
-  const dp = shown ? detail(w.id) : null;
-  const d = dp && detCache.has(w.id) ? detCache.get(w.id) : dp ? await dp : null;
+  const ss = S.sess, shown = S.shown, qz = quizOn(), pk = shown && S.pick;
+  const d = shown || qz ? await detail(w.id) : null;
   if (my !== drawN) return;
+  if (qz && !shown && (S.qz?.id !== w.id || S.qz.i !== ss.i)) S.qz = { ...L.makeQuiz(w, S.words, d?.ex[0]), i: ss.i, t0: performance.now(), ex: d?.ex[0] };
   const nRev = ss.q.filter(i => S.prog.has(i)).length;
   F.className = shown ? 'a' : 'q';
-  F.innerHTML = `<div class="top">${S.on ? `<div class="line"><i style="transform:scaleX(${ss.i / ss.q.length})"></i></div><button class="x" aria-label="中断する">${I.x}</button>` : ''}</div>
-  <div class="stage"><div class="card"><h1 class="word" lang="en">${esc(w.w)}</h1>${shown ? `<div class="ans">${answerHTML(w, d)}</div>` : ''}</div></div>
-  <div class="thumb">${shown ? (ss.mode === 'retry' ? retryHTML() : rateHTML()) : `
-    ${S.on ? '' : `<div class="plan"><b>${ss.i ? `つづきから　あと${ss.q.length - ss.i}語` : `きょうの${ss.q.length}語`}</b>${ss.i ? '' : `復習 ${nRev}　新しい単語 ${ss.q.length - nRev}`}</div>`}
-    <div class="corner">${ss.res.length ? `<button data-a="undo" aria-label="ひとつ前に戻す">${I.undo}</button>` : '<span></span>'}<button class="hint" data-a="show">タップで答え</button><button data-a="say" aria-label="発音を聞く">${I.speak}</button></div>
+  F.innerHTML = `<div class="top">${S.on ? `<div class="line">${lineHTML(ss)}</div><button class="x" aria-label="中断する">${I.x}</button>` : ''}</div>
+  <div class="stage"><div class="card">${qz && !shown ? askHTML(w) : `<h1 class="word" lang="en">${esc(w.w)}</h1>`}${shown ? `<div class="ans">${answerHTML(w, d)}</div>` : ''}</div></div>
+  <div class="thumb">${pk ? resultHTML(ss, pk) : shown ? (ss.mode === 'retry' ? retryHTML() : rateHTML()) : `
+    ${S.on ? '' : weekHTML()}${S.on ? '' : `<div class="plan"><b>${ss.i ? `つづきから　あと${ss.q.length - ss.i}語` : `きょうの${ss.q.length}語`}</b>${ss.i ? '' : `復習 ${nRev}　新しい単語 ${ss.q.length - nRev}`}</div>`}
+    ${qz ? optsHTML(S.qz) : ''}<div class="corner">${ss.res.length ? `<button data-a="undo" aria-label="ひとつ前に戻す">${I.undo}</button>` : '<span></span>'}<button class="hint" data-a="show">${qz ? 'わからない' : 'タップで答え'}</button>${qz && S.qz.type !== 'mean' ? '<span></span>' : `<button data-a="say" aria-label="発音を聞く">${I.speak}</button>`}</div>
     ${S.on ? '' : dockHTML()}`}</div>`;
-  fitWord($('.word', F));
+  if ($('.word', F)) fitWord($('.word', F));
   $('.x', F)?.addEventListener('click', e => { e.stopPropagation(); back(); });
-  if (shown) { wireAnswer($('.card', F), w, d); wireRate($('.rate', F), rate); } else {
+  if (shown) { wireAnswer($('.card', F), w, d); wireRate($('.rate', F), rate); if (pk) $('.thumb', F).onclick = e => { const b = e.target.closest('button'); if (b) rate(+b.dataset.r); }; } else if (qz) {
+    $('.thumb', F).onclick = e => { const b = e.target.closest('button'), a = b?.dataset.a; if (b?.dataset.o) choose(+b.dataset.o); else if (a === 'undo') undo(); else if (a === 'say') say(w.w, w.ar); else if (a === 'show') choose(-1); else if (a) openDock(a); };
+    detail(ss.q[ss.i + 1]);
+  } else {
     $('.stage', F).onclick = reveal;
     $('.thumb', F).onclick = e => { const a = e.target.closest('button')?.dataset.a; if (a === 'undo') undo(); else if (a === 'say') say(w.w, w.ar); else if (a === 'show' || !a) reveal(); else openDock(a); };
     detail(w.id); // 先に読んでおき、答えを一瞬で出す
   }
+}
+// クイズの部品
+const askHTML = w => {
+  const z = S.qz;
+  if (z.type === 'fill') return `<p class="sent en" lang="en">${blankHTML(z.ex)}</p><p class="ja2">${esc(z.ex.ja)}</p>`;
+  if (z.type === 'word') return `<p class="jpq">${phrase(L.brief(w))}</p><p class="ja2">英語では？</p>`;
+  return `<h1 class="word" lang="en">${esc(w.w)}</h1>`;
+};
+const optsHTML = z => `<div class="opts">${z.opts.map((o, i) => `<button data-o="${i}" class="${z.type === 'mean' ? '' : 'en'}">${esc(z.type === 'mean' ? o.jp : o.w)}</button>`).join('')}</div>`;
+const lineHTML = ss => (ss.mode === 'retry' ? `<i class="bar1" style="transform:scaleX(${ss.i / ss.q.length})"></i>` : ss.q.map((_, i) => { const r = ss.res[i]; return `<i class="${r ? (r.ok ? 'g' : r.n ? 'n' : 'b') : S.pick && i === ss.i ? (S.pick.ok ? 'g new' : S.pick.n ? 'n new' : 'b new') : ''}"></i>`; }).join(''));
+function resultHTML(ss, p) {
+  const head = p.ok ? `<b>正解</b>${p.c > 1 ? `<em>${p.c}連続</em>` : ''}` : p.n ? '<b>はじめての単語</b>' : p.o ? '<b>おしい</b>' : '<b>つぎは分かる</b>';
+  const note = p.o ? `<span>選んだのは ${esc(p.o.w)}＝${esc(p.o.jp)}</span>` : p.ok && p.n ? '<span>はじめての単語なのに！</span>' : '';
+  return `<div class="res ${p.ok ? 'ok' : p.n ? 'nw' : 'ng'}">${head}${note}</div>
+  ${ss.mode === 'retry' ? '' : `<div class="mini" role="group" aria-label="つぎに出す日">${[1, 2, 3, 4].map(k => `<button data-r="${k}" aria-pressed="${k === p.sug}" aria-label="${L.STATUS[k]}・${L.inDays(L.INTERVAL[k])}" style="--c:var(--c${k})">${L.inDays(L.INTERVAL[k])}</button>`).join('')}</div>`}
+  <button class="cta go ${p.ok ? 'ok' : ''}" data-r="${p.sug}">つぎへ</button>`;
+}
+function weekHTML() { // 続いている日数と、この7日間
+  const t = today(), n = L.streak(S.log, t);
+  if (!n) return '';
+  return `<div class="week"><b>${n}日連続</b>${[6, 5, 4, 3, 2, 1, 0].map(k => `<i class="${S.log[t - k] ? 'on' : ''} ${k ? '' : 'now'}"></i>`).join('')}</div>`;
 }
 const dockHTML = () => `<div class="dock"><button data-a="list">${I.find}単語一覧</button><button data-a="cfg">${I.pick}出すもの</button><button data-a="set">${I.gear}設定</button></div>`;
 const openDock = a => (a === 'list' ? openList() : a === 'cfg' ? openCfg() : openSettings());
@@ -286,13 +358,19 @@ function drawDone(F) {
   const ss = S.sess, main = ss.res.filter(r => !r.retry), n = s => main.filter(r => r.s === s).length;
   const miss = ss.mode === 'main' ? [...new Set(main.filter(r => r.s === 1).map(r => r.id))] : [];
   F.className = 'done';
-  F.innerHTML = `<div class="stage"><div class="card"><div class="big">${ss.mode === 'retry' ? '全部、覚えました' : `${main.length}語、おわり`}</div><p class="mu">${ss.mode === 'retry' ? '明日、もう一度出して確かめます' : '忘れかけたころに、また出します'}</p>
-  ${main.length ? `<div class="cols">${[1, 2, 3, 4].map(s => `<div style="--c:var(--c${s})"><b>${n(s)}</b>${L.inDays(L.INTERVAL[s])}<small>${L.STATUS[s]}</small></div>`).join('')}</div>` : ''}<p class="mu">きょうは合計 ${S.log[today()] || 0}語</p></div></div>
-  <div class="thumb">${miss.length ? `<button class="cta" data-a="retry">分からなかった${miss.length}語をもう一度</button><button class="cta b" data-a="next">つぎの${S.cfg.n}語</button>` : `<button class="cta" data-a="next">つぎの${S.cfg.n}語</button>`}${ss.res.length ? '<button class="cta t" data-a="undo">最後の1語を選び直す</button>' : ''}${dockHTML()}</div>`;
+  const up = main.filter(r => r.s > 1 && r.s > (r.prev?.s || 0)), oks = main.filter(r => r.ok).length;
+  const now = S.prog.size, was = now - main.filter(r => !r.prev).length, goal = Math.ceil((now + 1) / 50) * 50, pct = v => Math.max(0, (v - goal + 50) / 50 * 100);
+  if (quizOn() && main.length) F.innerHTML = `<div class="stage"><div class="card"><div class="big">${main.length}語クリア</div>
+  <div class="score"><div><b>${oks}</b><small>正解</small></div><div><b>${L.bestCombo(main)}</b><small>最高の連続</small></div><div><b>${up.length}</b><small>レベルアップ</small></div></div>
+  ${up.length ? `<div class="ups">${up.slice(0, 6).map(r => `<span class="en" style="--c:var(--c${r.s})">${esc(word(r.id)?.w)}</span>`).join('')}${up.length > 6 ? `<small>ほか${up.length - 6}語</small>` : ''}</div>` : ''}
+  <div class="goal"><p><b>学んだ単語 ${now.toLocaleString()}</b><span>${goal.toLocaleString()}まであと${goal - now}</span></p><div><i style="--a:${pct(was)}%;--b:${pct(now)}%"></i></div></div>${weekHTML()}</div></div>`;
+  else F.innerHTML = `<div class="stage"><div class="card"><div class="big">${ss.mode === 'retry' ? '全部、覚えました' : `${main.length}語、おわり`}</div><p class="mu">${ss.mode === 'retry' ? '明日、もう一度出して確かめます' : '忘れかけたころに、また出します'}</p>
+  ${main.length ? `<div class="cols">${[1, 2, 3, 4].map(s => `<div style="--c:var(--c${s})"><b>${n(s)}</b>${L.inDays(L.INTERVAL[s])}<small>${L.STATUS[s]}</small></div>`).join('')}</div>` : ''}<p class="mu">きょうは合計 ${S.log[today()] || 0}語</p></div></div>`;
+  F.innerHTML += `<div class="thumb">${miss.length ? `<button class="cta" data-a="retry">分からなかった${miss.length}語をもう一度</button><button class="cta b" data-a="next">つぎの${S.cfg.n}語</button>` : `<button class="cta" data-a="next">つぎの${S.cfg.n}語</button>`}${ss.res.length ? '<button class="cta t" data-a="undo">最後の1語を選び直す</button>' : ''}${dockHTML()}</div>`;
   $('.thumb', F).onclick = e => {
     const a = e.target.closest('button')?.dataset.a;
     if (a === 'undo') undo();
-    else if (a === 'next') { newSession(); if (cur()) { start(); if (S.set.sound === 'ask') say(cur().w, cur().ar); } draw(); }
+    else if (a === 'next') { newSession(); if (cur()) { start(); if (S.set.sound === 'ask' && !quizOn()) say(cur().w, cur().ar); } draw(); }
     else if (a === 'retry') { ss.mode = 'retry'; ss.q = miss; ss.i = 0; ss.res = ss.res.filter(r => !r.retry).map(r => ({ id: r.id, s: r.s, retry: 0, prev: r.prev })); S.sess = { ...ss, res: [], done: main.length }; saveSess(); start(); draw(); }
     else if (a) openDock(a);
   };
@@ -517,16 +595,18 @@ function openSettings() {
   const ago = S.backup ? today() - S.backup : null;
   const e = openLayer(`<div class="body"><h2>設定</h2>
   <h4>進み具合</h4>${per.map(([d, c]) => `<div class="pg"><div class="r"><b class="en">${esc(d.id)}</b><span class="mu">${(d.words.length - c[0]).toLocaleString()} / ${d.words.length.toLocaleString()}語</span></div><div class="bar">${[1, 2, 3, 4].map(i => (c[i] ? `<i style="--c:var(--c${i});flex:${c[i]}"></i>` : '')).join('')}<s style="flex:${c[0]}"></s></div></div>`).join('')}<div class="lg">${[1, 2, 3, 4].map(i => `<span><i class="dot" style="--c:var(--c${i})"></i>${L.STATUS[i]}</span>`).join('')}</div>
+  <h4>あそび方</h4>${seg('play', [['quiz', 'クイズ'], ['card', 'カードめくり']], v.play)}
+  <h4>効果音</h4>${seg('fx', [['on', '鳴らす'], ['off', '鳴らさない']], v.fx)}
   <h4>画面の明るさ（自動は端末の設定どおり）</h4>${seg('theme', [['auto', '自動'], ['light', '明るい'], ['dark', '暗い']], v.theme)}
   <h4>文字の大きさ</h4>${seg('size', [['m', '標準'], ['l', '大きい']], v.size)}
   <h4>発音を自動で流す</h4>${seg('sound', [['ans', '答えのとき'], ['ask', '問題のとき'], ['off', '流さない']], v.sound)}
   <h4>答えの出し方</h4>${seg('answer', [['both', '日本語も出す'], ['en', 'まず英語だけ']], v.answer)}
-  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}${S.detN ? `<div class="set">例文・連語など<span>${S.detN.toLocaleString()}語分</span></div>` : ''}${S.key || DEMO ? '' : '<button class="cta b" data-a="key">合言葉で自動にする</button>'}<button class="cta b" data-a="in">ファイルを読み込む</button>
+  <h4>単語データ</h4>${S.decks.map(d => `<div class="set"><b class="en">${esc(d.id)}</b><span>${d.words.length.toLocaleString()}語</span></div>`).join('')}${S.detN ? `<div class="set">例文<span>${S.detN.toLocaleString()}語分</span></div>` : ''}${S.key || DEMO ? '' : '<button class="cta b" data-a="key">合言葉で自動にする</button>'}<button class="cta b" data-a="in">ファイルを読み込む</button>
   <h4>学習の記録</h4><p class="tip" style="margin:0 0 .6rem">記録はこの端末の中だけにあります。機種変更や故障に備えて、ときどき書き出してください。戻すときは、上の「ファイルを読み込む」で選びます。</p><div class="set">最後に書き出した日<span>${ago === null ? 'まだありません' : ago === 0 ? 'きょう' : `${ago}日前`}</span></div><button class="cta b" data-a="out">記録を書き出す</button></div>
   <div class="foot"><button class="cta b" data-back>もどる</button></div>`);
   e.onclick = ev => {
     const b = ev.target.closest('button'); if (!b) return;
-    if (b.dataset.k) { v[b.dataset.k] = b.dataset.v; kv('set', v); applySet(); syncPressed(e, v); if (b.dataset.k === 'size') draw(); }
+    if (b.dataset.k) { v[b.dataset.k] = b.dataset.v; kv('set', v); applySet(); syncPressed(e, v); if (b.dataset.k === 'size' || b.dataset.k === 'play') draw(); if (b.dataset.k === 'fx') fx('ok', 3); }
     else if (b.dataset.a === 'in') pickFiles(); else if (b.dataset.a === 'key') { const t = prompt('合言葉を入れてください'); if (t) checkPack().then(() => (pack.ver ? unlock(t) : toast('いまは取り込めません。電波のよい所でお試しください'))); } else if (b.dataset.a === 'out') exportProg(); else if ('back' in b.dataset) back();
   };
 }
@@ -537,6 +617,9 @@ addEventListener('keydown', e => {
   if ($('.layer')) { if (e.key === 'Escape') back(); return; }
   if (e.key === 'Escape' && S.on) back();
   else if (e.repeat) return;
+  else if (quizOn() && !S.shown && cur() && '1234'.includes(e.key)) choose(+e.key - 1);
+  else if (S.pick && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); rate(S.pick.sug); }
+  else if (quizOn() && !S.shown && e.key === ' ' && cur()) { e.preventDefault(); choose(-1); }
   else if (!S.shown && (e.key === ' ' || e.key === 'Enter') && !document.activeElement?.matches('button')) { e.preventDefault(); reveal(); }
   else if (S.shown && '1234'.includes(e.key)) rate(+e.key);
   else if (e.key === 'z') undo(); else if (e.key === 's' && cur()) say(cur().w, cur().ar);

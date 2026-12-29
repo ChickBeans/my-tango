@@ -181,7 +181,10 @@ export function buildSession(words, prog, cfg, today) {
   let r = Math.min(due.length, Math.ceil(n * 0.7));
   const f = Math.min(fresh.length, n - r);
   r = Math.min(due.length, n - f);
-  const R = due.slice(0, r), F = fresh.slice(0, f), out = [];
+  // 苦手ばかり続くとつらいので、得意なもの（瞬発クリア以上）と苦手なものを交互に。最初は得意なものから
+  const good = due.filter(w => prog.get(w.id).s >= 3), weak = due.filter(w => prog.get(w.id).s < 3), R = [];
+  while (R.length < r) { const [a, b] = R.length % 2 ? [weak, good] : [good, weak]; R.push((a.length ? a : b).shift()); }
+  const F = fresh.slice(0, f), out = [];
   const total = r + f;
   let fi = 0;
   for (let i = 0; i < total; i++) {
@@ -201,6 +204,44 @@ export function mergeProg(cur, incoming) {
   }
   return put;
 }
+
+// ---------- クイズ ----------
+/** 選択肢に出す短い意味（はじめの意味から、2つまで） */
+export function brief(w) {
+  const t = (senses(w)[0]?.items[0]?.jp || w.jp).replace(/^[（(]\d[）)]\s*/, '').replace(/\s+/g, ' ').trim();
+  const p = t.split(/[,、，;；\/／]/).map(x => x.trim()).filter(Boolean);
+  const cut = x => { const y = x.replace(/[（(][^（）()]*[）)]/g, '').trim(); return y.length > 1 ? y : x; };
+  const a = cut(p[0] || t), b = p[1] && cut(p[1]);
+  return b && a.length + b.length <= 15 ? `${a}、${b}` : a;
+}
+const near = (a, b) => { // まぎらわしすぎて正解が2つになる組は、選択肢に並べない
+  const x = a.w.toLowerCase(), y = b.w.toLowerCase();
+  if (x === y || (x.length > 4 && x.slice(0, 5) === y.slice(0, 5)) || (Math.min(x.length, y.length) > 2 && (x.startsWith(y) || y.startsWith(x)))) return true;
+  const parts = w => w.jp.replace(/【[^】]*】/g, ' ').split(/[\s,、，;；.。\d（）()〜~■─]+/).filter(t => t.length > 1); // 【形容詞】などの見出しは意味ではない
+  const A = new Set(parts(a));
+  return parts(b).some(t => A.has(t)) || brief(a) === brief(b);
+};
+/** 問題を1つ作る。type: fill=例文の穴うめ / mean=英語→意味 / word=意味→英語 */
+export function makeQuiz(w, words, ex, rnd = Math.random) {
+  const r = rnd(), type = ex?.mk ? (r < 0.5 ? 'fill' : r < 0.75 ? 'mean' : 'word') : r < 0.5 ? 'mean' : 'word';
+  const pool = [], ps = senses(w)[0]?.pos || w.pos[0], size = ps ? 14 : 36;
+  const shape = x => x.length + x.split(' ').length * 5 + (/[?!.]$/.test(x) ? 25 : 0) + (x.includes('-') ? 12 : 0);
+  for (let i = 0; i < 1600 && pool.length < size; i++) { // まず同じ単語帳・同じ品詞から。足りないときだけ広げる
+    if (i >= 1200 && pool.length >= 3) break;
+    const c = words[Math.floor(rnd() * words.length)];
+    if (!c || (i < 1400 && ps && !c.pos.includes(ps)) || (i < 1200 && c.d !== w.d)) continue;
+    if (!near(w, c) && !pool.some(x => near(x, c))) pool.push(c);
+  }
+  const me = shape(w.w); pool.sort((a, b) => Math.abs(shape(a.w) - me) - Math.abs(shape(b.w) - me)); // 長さや形で正解がばれないように
+  const opts = [{ w, ok: true }, ...pool.slice(0, 3).map(c => ({ w: c, ok: false }))].map(o => ({ id: o.w.id, ok: o.ok, w: o.w.w, jp: brief(o.w) }));
+  for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+  return { id: w.id, type, opts };
+}
+/** 連続正解。はじめて見た単語のまちがいでは切れない */
+export function combo(res) { let c = 0; for (let i = res.length - 1; i >= 0; i--) { if (res[i].ok) c++; else if (!res[i].n) break; } return c; }
+export function bestCombo(res) { let b = 0; for (let i = 1; i <= res.length; i++) b = Math.max(b, combo(res.slice(0, i))); return b; }
+/** 何日続けているか（きょうまだでも、きのうまで続いていれば数える） */
+export function streak(log, today) { let d = log[today] ? today : today - 1, n = 0; while (log[d]) { n++; d--; } return n; }
 
 // ---------- 単語ページ（Notion の Markdown 書き出し）----------
 const clean = l => l
