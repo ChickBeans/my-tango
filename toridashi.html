@@ -609,12 +609,42 @@ function parseGalaxy(line) {
   const side = t => (t || '').split(';').filter(Boolean).map(x => { const i = x.indexOf('='); return { w: x.slice(0, i).trim(), j: x.slice(i + 1).trim() }; });
   const [a, b] = line.split('|'); return { a: side(a), b: side(b) };
 }
-/** 単語 → いちばん中心に近い銀河。hand：手で作った銀河の数（はじめの hand 個）。そこにある単語は、必ずそちらを使う */
-function galaxyIndex(list, hand = list.length) {
+/** 単語 → いちばん中心に近い銀河。同じ近さなら、先に並んでいるほう（教材の関連語から作ったもの）を使う */
+function galaxyIndex(list) {
   const m = new Map();
-  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || (r < old.r && (i < hand || old.i >= hand))) m.set(key, { i, r }); })));
+  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || r < old.r) m.set(key, { i, r }); })));
   return m;
 }
+
+// ---------- 解説の文章を、読みやすい形に分ける（中身は変えず、見せ方のためだけに切り分ける）----------
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u2300-\u23FF\u2600-\u2604\u2607-\u27BF\u2B00-\u2BFF\u200D\uFE0F\uFE0E\u20E3]+/gu;
+/** 文の途中の絵文字を外す（目が止まるため）。❓❗は記号に戻す。brk を付けると、句点がわりの絵文字を「。」にする */
+const tidy = (t, brk) => String(t || '').replace(/(?<=[はがを])[❓❔❗❕]\uFE0F?/g, '').replace(/[❓❔]\uFE0F?/g, '？').replace(/[❗❕]\uFE0F?/g, '！')
+  .replace(EMOJI, (m, i, s) => (brk && /[^\s。、！？!?「（(]$/.test(s.slice(0, i)) && /^\s*[^\s。、！？!?」）)をがのはにでとも]/.test(s.slice(i + m.length)) ? '。' : ''))
+  .replace(/？{2,}/g, '？').replace(/！{2,}/g, '！').replace(/[ \u3000]+(?=[。、！？」）]|$)/g, '').replace(/^([^「]*)」$/, '$1').trim();
+/** 文ごとに分ける。「」や（）の中では切らない */
+function sentences(t) {
+  const out = []; let d = 0, s = '';
+  for (const c of String(t || '')) { s += c; if ('「『（(【'.includes(c)) d++; else if ('」』）)】'.includes(c)) d = Math.max(0, d - 1); else if (!d && ('。！？'.includes(c) || c === '\n')) { if (s.trim()) out.push(s.trim()); s = ''; } }
+  if (s.trim()) out.push(s.trim());
+  return out.reduce((a, x) => { if (/^[。！？]+$/.test(x) && a.length) a[a.length - 1] += x; else a.push(x); return a; }, []);
+}
+const rx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]");
+const NAME = w => { const s = w.replace(/\s+(?:sth|sb|something|someone)\.?$/i, ''); return `[「『]?(?:${rx(w)}${s !== w ? `|${rx(s)}` : ''})(?:\\s*[（(][^）)]*[）)])?[」』]?(?:\\s*[（(][^）)]*[）)])?`; };
+/** 「A が…なのに対し、B は…」を、B の説明・A との比較・補足に分ける。分けられない文は、そのまま b に入れる */
+function versus(w, x, t) {
+  const [first = '', ...more] = sentences(tidy(t)); let a = '', b = first;
+  const X = `(?:${NAME(x)}|こちら|この表現)`, top = new RegExp(`^${X}は、?`, 'i');
+  const m = new RegExp(`^${NAME(w)}(?:が|は|も|の(?=「))(.+?)、(?:逆に)?(?=${X}(?:は|が|も|の|に|で|だと|を))`, 'i').exec(first);
+  if (m) { const cut = m[1].replace(/(?:のに対して?|に対して?|のに比べて?|に比べて?|一方で?|のなら|なら|とすれば|であれば|としたら|だとすると|場合|の?ですが|ますが|だが|けど|が)$/, ''); if (cut !== m[1] && cut.length > 3) { a = cut.replace(/(ニュアンス|意味|感じ|表現|イメージ|言葉|もの|的|」)な$/, '$1'); b = first.slice(m[0].length); } }
+  return { a, b: b.replace(top, ''), more: more.join('') };
+}
+/** 意味の広がりの1行を、[絵文字, 意味, 英語, 日本語] に分ける */
+const branch = t => { const [, em, tt] = /^([^\p{L}\p{N}「（(〜~]*)(.*)$/su.exec(t.t), [, en, ja = ''] = /^(.*?)(?:\s*[（(]([^()（）]*[ぁ-んァ-ヶ一-龠々].*)[)）][.。]?)?$/s.exec(t.e || ''); return [em.trim(), tt, en, ja]; };
+/** 語源の文を、文ごとに。頭の「〜の語源は」は、見出しと同じなので外す */
+const origin = t => sentences(tidy(t).replace(/^「?[^「」]*?」?の語源は、?/, ''));
+/** 例えば「英語の文」って言うと… → [英語の文, 残り]。英語の例がなければ null */
+const sampled = t => { const m = /^例えば、?「([^「」ぁ-んァ-ヶ一-龠]{6,})」(?:、)?(.*)$/s.exec(tidy(t)); return m && /[a-z]{2}/i.test(m[1]) ? [m[1].trim(), m[2]] : null; };
 
 const $ = s => document.querySelector(s), show = id => ['a', 'b', 'c'].forEach(x => { $('#' + x).hidden = x !== id; });
 const LIMIT = 8e6; // 1つのファイルの大きさの目安（文字数）
