@@ -461,7 +461,7 @@ function drawHome(F) {
   <section class="panel deck">
     ${lvls}<button class="play" data-a="${ss ? 'resume' : 'begin'}" aria-label="${ss ? 'つづきから' : 'はじめる'}">${I.play}</button><p class="cap">${ss ? 'つづきから' : 'はじめる'}</p>
     <p class="what">${n ? ss || free() ? free() ? '疲れたら、いつでもやめてOK' : 'さっきのつづきです' : `${p.review.length ? `復習 <b>${p.review.length}</b>` : ''}${p.review.length && p.need ? '<s>＋</s>' : ''}${p.need ? `新しい単語 <b>${p.need}</b>` : ''}` : 'いま出す単語はありません'}</p>
-    <button class="cta b spd" data-a="speed">スピード<small>30分で500語をめざす</small></button>
+    <button class="cta b spd" data-a="speed">スピード<small>10分でひと区切り</small></button>
     <button class="set" data-a="cfg">モード<span>${L.SIZE[S.set.run].name}${c.mode === 'mix' ? '' : `・${MODE[c.mode]}`}${extra}${I.go}</span></button>
   </section></div>${tabbar()}`;
   $('.body', F).onclick = e => {
@@ -585,13 +585,14 @@ function drawEnd(F) {
   F.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.say) say(b.dataset.say, +b.dataset.ar); else if (b.dataset.a === 'home') back(); else if (b.dataset.a === 'more') { F.onclick = null; begin(); } else if (b.dataset.a === 'on') { F.onclick = null; S.fin = false; keepAwake(true); draw(); } };
 }
 
-// ---------- スピード：1語を短く見て、つぎつぎ仕分ける（30分で500語が目安）。まだの単語だけ、少しあとに戻ってくる ----------
+// ---------- スピード：1語を短く見て、つぎつぎ仕分ける。10分で1回。まだの単語だけ、少しあとに戻ってくる ----------
+const RUN = 6e5; // 1回の長さ（ミリ秒）。手を動かしている時間だけを数える
 const REVEAL = [900, 1800]; // 意味が自動で出るまで。はじめて見る単語は早く、一度見た単語は思い出す時間をとる
 function beginSpeed() {
   const ss = paused(), no = new Set(ss ? [...ss.q.slice(ss.i).flatMap(x => x.ids || [x.id]), ...(ss.back || [])] : []); // ふつうの学習の途中にある単語とは、ぶつからないように
   const ids = L.speedList(S.words, S.prog, S.cfg, today(), no);
   if (!ids.length) { toast('いま出す単語はありません。\n「モード」のしぼりこみをゆるめると出てきます'); return; }
-  S.sp = { ids, k: 0, q: [], n: 0, ms: 0, seen: new Set(), miss: new Map(), last: null, cur: null, end: false };
+  S.sp = { ids, k: 0, q: [], n: 0, ms: 0, lim: RUN, seen: new Set(), miss: new Map(), last: null, cur: null, end: false };
   S.on = true; keepAwake(true); pushBack(leaveSpeed); spNext(); draw();
 }
 function leaveSpeed() {
@@ -602,10 +603,10 @@ function spQuit() {
   const sp = S.sp; if (sp.seen.size < 3) return back();
   clearTimeout(sp.t); sp.end = true; keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst();
 }
-/** 30分あたりの語数。手を止めた時間は10秒までしか数えない */
-const pace = sp => Math.min(999, Math.round((sp.seen.size / sp.ms) * 18e5));
+/** 1回（10分）あたりの語数。手を止めた時間は、1枚につき10秒までしか数えない */
+const pace = sp => Math.min(999, Math.round((sp.seen.size / sp.ms) * RUN));
 function spNext() {
-  const sp = S.sp, id = L.speedNext(sp); if (!id) return spQuit();
+  const sp = S.sp, id = !sp.keep && sp.ms >= sp.lim ? null : L.speedNext(sp); if (!id) return spQuit(); // 10分たったら、いまの単語に答えたところで、おわり
   spCur({ id, show: false, miss: false }); const w = word(id); if (S.set.sound !== 'off') say(w.w, w.ar);
   for (const x of [...sp.ids.slice(sp.k, sp.k + 5), ...sp.q.slice(0, 2).map(y => y.id)]) detail(x); // 例文を先に読んでおく
 }
@@ -647,27 +648,27 @@ function spPaint() {
   const F = $('#focus'), sp = S.sp, c = sp.cur, w = word(c.id), n = S.log[today()] || 0, h = $('.word', F); if (!F.classList.contains('sp')) return;
   if (h.dataset.id !== c.id || !sp.n) {
     h.dataset.id = c.id; h.textContent = w.w; fitWord(h); $('.stage', F).scrollTop = 0;
-    $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${((sp.seen.size % 50) || (sp.seen.size && sp.mark ? 50 : 0)) * 2}%`;
+    $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${sp.keep ? 100 : Math.max(0, Math.min(100, ((sp.ms - sp.lim + RUN) / RUN) * 100))}%`; // 10分のうち、どこまで来たか
     const l = sp.last && word(sp.last.c.id), a = $('.was', F); a.hidden = !l; if (l) a.innerHTML = `${I.undo}<b class="en">${esc(l.w)}</b><span>${esc(L.brief(l))}</span>`;
     const fill = d => { if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)]; $('.spa', F).innerHTML = `<p class="jp">${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}`; };
     if (detCache.has(c.id)) fill(detCache.get(c.id)); else { fill(null); detail(c.id).then(fill); }
   }
-  $('.pace', F).innerHTML = sp.mark ? `<b>${sp.mark}語</b> 突破！` : sp.seen.size >= 10 ? `30分で <b>${pace(sp)}</b>語ペース` : '';
+  $('.pace', F).innerHTML = sp.mark ? `<b>${sp.mark}語</b> 突破！` : sp.seen.size >= 10 ? `10分で <b>${pace(sp)}</b>語ペース` : '';
   F.classList.toggle('a', c.show); $('.spa', F).setAttribute('aria-hidden', !c.show); $('.two', F).classList.toggle('m', c.miss); $('.two [data-a=no]', F).textContent = c.miss ? 'つぎへ' : 'まだ';
 }
 function drawSpEnd(F) {
-  const sp = S.sp, bad = [...sp.miss.keys()].reverse(), t = Math.round(sp.ms / 1000);
+  const sp = S.sp, bad = [...sp.miss.keys()].reverse(), t = Math.round(sp.ms / 1000), full = sp.ms >= sp.lim;
   F.className = 'play-in end';
-  F.innerHTML = `<div class="stage"><div class="big">${sp.seen.size}語、見ました</div><p class="lead">${t >= 60 ? `${Math.floor(t / 60)}分` : ''}${t % 60}秒${sp.seen.size >= 10 ? `・30分で${pace(sp)}語ペース` : ''}</p>
+  F.innerHTML = `<div class="stage"><div class="big">${sp.seen.size}語、見ました</div><p class="lead">${full ? `${sp.lim / 6e4}分、走りきりました` : `${t >= 60 ? `${Math.floor(t / 60)}分` : ''}${t % 60}秒${sp.seen.size >= 10 ? `・10分で${pace(sp)}語ペース` : ''}`}</p>
   ${bad.length ? `<h4>まだだった単語（明日、もう一度出ます）</h4><div class="panel met">${bad.slice(0, 60).map(id => { const w = word(id); return `<button data-w="${esc(id)}"><b class="en">${esc(w.w)}</b><span>${esc(L.brief(w))}</span>${I.go}</button>`; }).join('')}</div>` : ''}
   <section class="panel" style="margin-top:18px">${streakHTML()}${weekHTML()}${goalHTML()}</section></div>
-  <div class="thumb"><button class="cta" data-a="home">おわる</button><div class="two e">${bad.length ? '<button data-a="again">まだの単語だけ、もう一度</button>' : ''}<button data-a="on">まだ続ける</button></div></div>`;
+  <div class="thumb"><button class="cta" data-a="home">おわる</button><div class="two e">${bad.length ? '<button data-a="again">まだの単語だけ、もう一度</button>' : ''}<button data-a="on">${full ? 'もう10分' : 'まだ続ける'}</button></div></div>`;
   F.onclick = e => {
     const b = e.target.closest('button'), a = b?.dataset.a; if (!b) return;
     if (b.dataset.w) return openWord(b.dataset.w); if (a === 'home') return back(); if (a !== 'again' && a !== 'on') return; // 「やめる」を押した指が、ここまで届くことがある
     F.onclick = null; sp.end = false; sp.last = null; keepAwake(true);
     if (a === 'again') { sp.keep ??= { ids: sp.ids, k: sp.k }; Object.assign(sp, { ids: bad.sort(() => Math.random() - 0.5), k: 0, q: [], miss: new Map() }); } // つぎの日は変えず、もう一度見るだけ
-    else if (sp.keep) { Object.assign(sp, sp.keep); sp.keep = null; }
+    else { if (sp.keep) { Object.assign(sp, sp.keep); sp.keep = null; } if (full) sp.lim += RUN; }
     spNext(); if (!sp.end) draw();
   };
 }
