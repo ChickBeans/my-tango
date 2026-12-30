@@ -151,7 +151,7 @@ export function senses(word) {
 // ---------- 出題 ----------
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
-export const DEFAULT_CFG = { mode: 'mix', n: 20, decks: [], f: [3, 2], lv: [], pos: [], tp: [], sc: [], ar: [], sl: [] };
+export const DEFAULT_CFG = { mode: 'mix', decks: [], f: [3, 2], lv: [], pos: [], tp: [], sc: [], ar: [], sl: [] };
 const any = (sel, v) => !sel.length || sel.includes(v);
 export function matches(w, c, { freq = true } = {}) {
   return any(c.decks, w.d) && (!freq || any(c.f, w.f)) && any(c.lv, w.lv) && any(c.ar, w.ar) && any(c.sl, w.sl)
@@ -172,27 +172,59 @@ export function pools(words, prog, cfg, today) {
   fresh.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   return { due: due.map(x => x[2]), fresh: fresh.map(x => x[2]) };
 }
-export function buildSession(words, prog, cfg, today) {
-  const { due, fresh } = pools(words, prog, cfg, today);
-  const n = cfg.n;
-  if (cfg.mode === 'review') return due.slice(0, n).map(w => w.id);
-  if (cfg.mode === 'new') return fresh.slice(0, n).map(w => w.id);
-  // おまかせ：復習7割・新しい単語3割。どちらかが足りなければもう片方で埋める
-  let r = Math.min(due.length, Math.ceil(n * 0.7));
-  const f = Math.min(fresh.length, n - r);
-  r = Math.min(due.length, n - f);
+/** 1回の長さ。n=語数、f=そのうち新しい単語 */
+export const SIZE = { s: { n: 5, f: 2, name: 'さっと', min: 2 }, m: { n: 10, f: 3, name: 'ふつう', min: 3 }, l: { n: 20, f: 4, name: 'たっぷり', min: 6 } };
+/** きょう出すもの。cand は新しい単語の候補で、ここから need 語を自分で選ぶ。skip は前に選ばなかった回数（後ろへ回す） */
+export function preview(words, prog, cfg, today, size = 'm', skip = {}) {
+  const { due, fresh } = pools(words, prog, cfg, today), { n, f } = SIZE[size] || SIZE.m;
+  let need = cfg.mode === 'review' ? 0 : Math.min(fresh.length, cfg.mode === 'new' ? Math.ceil(n / 2) : f);
+  let r = cfg.mode === 'new' ? 0 : Math.min(due.length, n - need);
+  if (cfg.mode === 'mix' && r < n - need) need = Math.min(fresh.length, Math.max(need, Math.min(Math.ceil(n / 2), n - r))); // 復習が足りないぶんは新しい単語で。ただし詰め込まない
   // 苦手ばかり続くとつらいので、得意なもの（瞬発クリア以上）と苦手なものを交互に。最初は得意なものから
   const good = due.filter(w => prog.get(w.id).s >= 3), weak = due.filter(w => prog.get(w.id).s < 3), R = [];
   while (R.length < r) { const [a, b] = R.length % 2 ? [weak, good] : [good, weak]; R.push((a.length ? a : b).shift()); }
-  const F = fresh.slice(0, f), out = [];
-  const total = r + f;
-  let fi = 0;
-  for (let i = 0; i < total; i++) {
-    const want = Math.floor(((i + 1) * f) / total);
-    if (fi < want || out.length - fi >= r) out.push(F[fi++]); else out.push(R[out.length - fi]);
-  }
-  return out.map(w => w.id);
+  const k = need ? need + 3 : 0, C = fresh.slice(0, 400).map((w, i) => [skip[w.id] || 0, i, w]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, k).map(x => x[2].id);
+  return { review: R.map(w => w.id), cand: C, need };
 }
+/**
+ * 1回の流れを作る。新しい単語は「出会う → 少しあとに組み立てる → さらにあとに思い出す → 最後にペアそろえ」。
+ * あいだに復習をはさんで、同じ単語が続かないようにする。最後は必ずやさしい遊びで終わる。
+ * review: [{id, s}]、form: 'mix' | 'flip'（めくるだけ）
+ */
+export function makeSteps(fresh, review, form = 'mix') {
+  const out = [], wait = [], N = [...fresh], R = [...review], nN = N.length || 1;
+  const kinds = { 1: ['tile', 'en'], 2: ['tile', 'en'], 3: ['tile', 'ja'], 4: ['ja', 'en'] }, turn = {};
+  const ask = (id, k) => ({ t: 'ask', id, k: form === 'flip' && k === 'tile' ? 'ja' : k });
+  const meets = () => out.filter(x => x.t === 'meet').length;
+  while (N.length || R.length || wait.length) {
+    wait.sort((a, b) => a.at - b.at);
+    const last = out.at(-1)?.t === 'meet', left = nN - N.length;
+    if (wait.length && (wait[0].at <= out.length || (!N.length && !R.length))) {
+      const x = wait.shift(); out.push(x.step);
+      if (x.again) wait.push({ at: out.length + 4, step: ask(x.step.id, 'en') });
+    } else if (N.length && (!R.length || (out.length && !(last && out.at(-2)?.t === 'meet') && left <= meets() && review.length - R.length >= Math.min(left, 1)))) {
+      const id = N.shift(); out.push({ t: 'meet', id }); wait.push({ at: out.length + 2, step: ask(id, 'tile'), again: true });
+    } else {
+      const x = R.shift(), t = (turn[x.s] = (turn[x.s] ?? -1) + 1); out.push(ask(x.id, (kinds[x.s] || kinds[1])[t % 2]));
+    }
+  }
+  const ids = [...new Set([...fresh, ...review.map(x => x.id)])].slice(0, 5);
+  if (ids.length >= 3) out.push({ t: 'pair', ids });
+  return out;
+}
+/** 思い出せなかった単語は、同じ回のうちに少しあとでもう一度（最後のペアそろえよりは前） */
+export function again(q, i, step) {
+  const n = q.filter(x => x.t === 'ask' && x.id === step.id && x.re).length;
+  if (n >= 2) return;
+  const end = q.at(-1)?.t === 'pair' ? q.length - 1 : q.length;
+  q.splice(Math.max(i + 1, Math.min(i + 4, end)), 0, { ...step, re: 1 });
+}
+/** つぎに出す日（習得度）を自動で決める。how: 'clean'=自力で / 'soft'=ヒントや押しまちがいあり / 'miss'=思い出せず */
+export function autoRate(prev, how) {
+  if (!prev || how === 'miss') return 1;
+  return how === 'soft' ? Math.min(prev, 2) : Math.min(4, prev + 1);
+}
+
 export const rated = (id, s, today) => ({ id, s, last: today, next: today + INTERVAL[s] });
 
 /** 読み込み・復元のとき、新しい記録を残す */
@@ -221,27 +253,58 @@ const near = (a, b) => { // まぎらわしすぎて正解が2つになる組は
   const A = new Set(parts(a));
   return parts(b).some(t => A.has(t)) || brief(a) === brief(b);
 };
-/** 問題を1つ作る。type: fill=例文の穴うめ / mean=英語→意味 / word=意味→英語 */
-export function makeQuiz(w, words, ex, rnd = Math.random) {
-  const r = rnd(), type = ex?.mk ? (r < 0.5 ? 'fill' : r < 0.75 ? 'mean' : 'word') : r < 0.5 ? 'mean' : 'word';
-  const pool = [], ps = senses(w)[0]?.pos || w.pos[0], size = ps ? 14 : 36;
-  const shape = x => x.length + x.split(' ').length * 5 + (/[?!.]$/.test(x) ? 25 : 0) + (x.includes('-') ? 12 : 0);
-  for (let i = 0; i < 1600 && pool.length < size; i++) { // まず同じ単語帳・同じ品詞から。足りないときだけ広げる
-    if (i >= 1200 && pool.length >= 3) break;
-    const c = words[Math.floor(rnd() * words.length)];
-    if (!c || (i < 1400 && ps && !c.pos.includes(ps)) || (i < 1200 && c.d !== w.d)) continue;
-    if (!near(w, c) && !pool.some(x => near(x, c))) pool.push(c);
+/** 単語を、音のまとまりくらいの大きさに分ける（practical → prac/ti/cal） */
+export function chunk(t) {
+  const C = '(?:ph|th|sh|ch|wh|qu|(?!ph|th|sh|ch|wh|qu)[^aeiouy])';
+  let p = t.match(new RegExp(`${C}*[aeiouy]+(?:${C}(?![aeiouy]))*|${C}+$`, 'gi')) || [t];
+  if (p.join('') !== t) p = [t];
+  while (p.length > 5) { let k = 0; for (let i = 1; i < p.length - 1; i++) if (p[i].length + p[i + 1].length < p[k].length + p[k + 1].length) k = i; p.splice(k, 2, p[k] + p[k + 1]); }
+  while (p.length < Math.min(3, t.length)) { // 短い単語は、はじめの子音と残りに分ける（crouch → cr/ou/ch）
+    let k = 0; p.forEach((x, i) => { if (x.length > p[k].length) k = i; });
+    if (p[k].length < 2) break;
+    const m = (p[k].match(/^(?:[^aeiouy]+|[aeiouy]+)(?=.)/i) || [p[k][0]])[0].length; p.splice(k, 1, p[k].slice(0, m), p[k].slice(m));
   }
-  const me = shape(w.w); pool.sort((a, b) => Math.abs(shape(a.w) - me) - Math.abs(shape(b.w) - me)); // 長さや形で正解がばれないように
-  const opts = [{ w, ok: true }, ...pool.slice(0, 3).map(c => ({ w: c, ok: false }))].map(o => ({ id: o.w.id, ok: o.ok, w: o.w.w, jp: brief(o.w) }));
-  for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
-  return { id: w.id, type, opts };
+  return p;
 }
-/** 連続正解。はじめて見た単語のまちがいでは切れない */
-export function combo(res) { let c = 0; for (let i = res.length - 1; i >= 0; i--) { if (res[i].ok) c++; else if (!res[i].n) break; } return c; }
-export function bestCombo(res) { let b = 0; for (let i = 1; i <= res.length; i++) b = Math.max(b, combo(res.slice(0, i))); return b; }
-/** 何日続けているか（きょうまだでも、きのうまで続いていれば数える） */
-export function streak(log, today) { let d = log[today] ? today : today - 1, n = 0; while (log[d]) { n++; d--; } return n; }
+const label = t => t.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '') || t.toLowerCase();
+/** 答えをピースに分ける。2語以上なら単語ごと、1語なら音のまとまりごと。g は何番目の空欄か */
+export function pieces(w, ex) {
+  const segs = ex?.mk ? [...ex.mk.matchAll(/\[([^\]]+)\]/g)].map(m => m[1]) : [w.w];
+  const tok = segs.flatMap((s, g) => s.trim().split(/\s+/).map(t => ({ t, g })));
+  while (tok.length > 6) { // ことわざなど長い表現は、となりどうしをまとめて6つまでに
+    let k = -1; for (let i = 0; i < tok.length - 1; i++) if (tok[i].g === tok[i + 1].g && (k < 0 || tok[i].t.length + tok[i + 1].t.length < tok[k].t.length + tok[k + 1].t.length)) k = i;
+    if (k < 0) break;
+    tok.splice(k, 2, { t: `${tok[k].t} ${tok[k + 1].t}`, g: tok[k].g });
+  }
+  if (tok.length > 1) return { by: 'word', list: tok.map(x => ({ ...x, k: label(x.t) })) };
+  const h = tok[0].t.split(/(?<=[a-z]-)(?=[a-z])/i); // self-made のような語は、ハイフンの所で分ける
+  return { by: 'part', list: (h.length > 1 ? h : chunk(tok[0].t)).map(t => ({ t, g: 0, k: t.toLowerCase() })) };
+}
+/** 押すキー：正しいピース＋まぎらわしいピース。並びで答えが分からないように混ぜる */
+export function makeKeys(pc, words, rnd = Math.random) {
+  const have = new Set(pc.list.map(x => x.k)), size = pc.list.reduce((a, x) => a + x.k.length, 0) / pc.list.length, extra = [];
+  const want = Math.max(1, Math.min(pc.list.length < 3 ? 3 : 2, 9 - pc.list.length));
+  for (let i = 0; i < 300 && extra.length < want; i++) {
+    const c = words[Math.floor(rnd() * words.length)]; if (!c) break;
+    const src = pc.by === 'word' ? (c.w.includes(' ') || i > 150 ? c.w.split(/\s+/).map(label) : []) : /^[a-z]+$/i.test(c.w) ? chunk(c.w.toLowerCase()) : [];
+    const x = src[Math.floor(rnd() * src.length)];
+    if (x && !have.has(x) && /^[a-z'-]+$/.test(x) && !/^(sb|sth|sb's)$/.test(x) && Math.abs(x.length - size) <= (i < 150 ? 2 : 6)) { have.add(x); extra.push(x); }
+  }
+  const keys = [...pc.list.map(x => x.k), ...extra], right = pc.list.map(x => x.k).join('|');
+  for (let n = 0; n < 6; n++) {
+    for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
+    if (!keys.join('|').includes(right)) break;
+  }
+  return keys;
+}
+/** ペアそろえに出す単語。意味がまぎらわしい組は外す */
+export function pairSet(list) { const out = []; for (const w of list) if (w && !out.some(x => near(x, w))) out.push(w); return out; }
+/** 続けた日数。1日だけの休みでは切れない（途切れたときに、やる気ごと切れるのを防ぐ） */
+export function streak(log, today) {
+  let n = 0, gap = 0;
+  for (let d = today; gap < 2; d--) { if (log[d]) { n++; gap = 0; } else if (d !== today) gap++; }
+  return n;
+}
 
 // ---------- 単語ページ（Notion の Markdown 書き出し）----------
 const clean = l => l
