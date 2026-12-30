@@ -59,7 +59,7 @@ function applySet() {
 }
 function indexWords() {
   S.words = S.decks.flatMap(d => d.words);
-  S.by = new Map(S.words.map(w => [w.id, w]));
+  S.by = new Map(S.words.map(w => [w.id, w])); starId = null;
 }
 
 // ---------- 発音（端末の読み上げ）----------
@@ -97,6 +97,7 @@ function fx(kind, n = 0) {
     if (kind === 'key') note(hz(up[Math.min(n, 8)]), 0, 0.18, 0.13); // 正しいキーを押すたびに一段ずつ上がる
     else if (kind === 'ok') [0, 4, 7].forEach((k, i) => note(hz(k + 5), i * 0.05, 0.36, 0.1));
     else if (kind === 'no') note(174, 0, 0.12, 0.09, 'sine');
+    else if (kind === 'warp') [0, 7, 12, 19, 24].forEach((k, i) => note(hz(k - 12), i * 0.07, 0.5, 0.06, 'sine'));
     else [0, 4, 7, 12, 16].forEach((k, i) => note(hz(k), i * 0.09, 0.46, 0.11));
   } catch { /* 音が出せない環境 */ }
 }
@@ -284,7 +285,7 @@ function answerHTML(w, d, noEx) {
   <div class="mean ${S.set.answer === 'en' ? 'hideja' : ''}">${meaningHTML(w)}</div>
   ${e && !noEx ? `<div class="ex1">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div></div>` : ''}
   ${w.core || w.emo ? `<div class="core">${esc(w.core)}${w.emo ? `<span class="emo">${esc(w.emo)}</span>` : ''}</div>` : ''}
-  <button class="more" aria-expanded="${S.open}">くわしく${I.down}</button><div class="det"></div>`;
+  ${galBtn(w)}<button class="more" aria-expanded="${S.open}">くわしく${I.down}</button><div class="det"></div>`;
 }
 const q = encodeURIComponent;
 const MARK = ['×', '△', '○', '◎'], FIT = ['フォーマル', 'カジュアル', '日常会話', 'ビジネス', 'アカデミック'];
@@ -315,6 +316,7 @@ function wireAnswer(root, w, d) {
     const b = e.target.closest('button');
     if (e.target.closest('.hideja')) { $('.mean', root).classList.remove('hideja'); return; }
     if (!b) return;
+    if (b.dataset.gal) { openGalaxy(galFor(b.dataset.gal)); return; }
     if (b.dataset.say) say(b.dataset.say, +b.dataset.ar);
     else if (b.classList.contains('more')) { S.open = !S.open; drawDetail(root, w, d); if (S.open) b.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     else if (b.dataset.tab) { S.set.tab = b.dataset.tab; kv('set', S.set); drawDetail(root, w, d); $('.more', root).scrollIntoView({ block: 'start' }); }
@@ -394,10 +396,12 @@ const MODE = { mix: 'おまかせ', review: '復習だけ', new: '新しい単�
 function drawHome(F) {
   const p = plan(), ss = paused(), n = p.review.length + p.need, c = S.cfg;
   const extra = c.decks.length || extraOn(c) ? '・しぼりこみ中' : '';
+  const gx = gal.length && !DEMO ? pickGalaxy(-1, ((today() * 7919) % 997) / 997) : null; // 日がわり
   F.className = 'page home';
   F.innerHTML = `<header class="hd">My Vocabank</header><div class="body">
   <section class="panel">${streakHTML()}${weekHTML()}${goalHTML()}</section>
   ${ss ? `<button class="cont" data-a="resume"><i>${I.play}</i><span><small>つづきから</small><b>あと${Math.max(1, ss.q.length - ss.i)}問</b></span></button>` : ''}
+  ${gx ? `<button class="sky" data-a="sky"><i></i><span><small>ことばの銀河</small><b lang="en">${esc(gx.g.a[0].w)}</b></span>${gx.g.b.length ? `<b class="op" lang="en">${esc(gx.g.b[0].w)}</b>` : ''}</button>` : ''}
   <section class="panel deck">
     <div class="seg" role="group" aria-label="1回の長さ">${Object.entries(L.SIZE).map(([k, x]) => `<button data-k="len" data-v="${k}" aria-pressed="${S.set.len === k}">${x.name}<small>約${x.min}分</small></button>`).join('')}</div>
     <p class="what">${n ? `${p.review.length ? `復習 <b>${p.review.length}</b>` : ''}${p.review.length && p.need ? '<s>＋</s>' : ''}${p.need ? `新しい単語 <b>${p.need}</b>` : ''}` : 'いま出す単語はありません'}</p>
@@ -407,7 +411,7 @@ function drawHome(F) {
   $('.body', F).onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.k) { S.set.len = b.dataset.v; kv('set', S.set); draw(); }
-    else if (b.dataset.a === 'begin') begin(); else if (b.dataset.a === 'resume') resume(); else openCfg();
+    else if (b.dataset.a === 'begin') begin(); else if (b.dataset.a === 'resume') resume(); else if (b.dataset.a === 'sky') openGalaxy(gx); else openCfg();
   };
 }
 
@@ -562,7 +566,7 @@ function drawSetup(F) {
 }
 
 // ---------- 公開ページに置いた、鍵つきの単語データ ----------
-const pack = { ver: '', tried: false, busy: false };
+const pack = { ver: '', tried: false, busy: false }, FMT = '.2'; // FMT：読み取り方が増えたら上げる（同じデータでも取り込み直す）
 async function checkPack() {
   try { const r = await fetch('data.ver', { cache: 'no-store' }); const t = r.ok ? (await r.text()).trim() : ''; pack.ver = /^[0-9a-f]{16}$/.test(t) ? t : ''; } catch { pack.ver = ''; }
 }
@@ -578,15 +582,15 @@ async function unlock(key) {
   try {
     const buf = await getPack(key);
     if (!buf) { toast('合言葉が違うようです'); return; }
-    if (await load([new File([buf], 'data.json.gz')], { auto: true })) { $('#toast').classList.remove('on'); S.key = true; kv('key', L.keyText(key)); kv('packVer', pack.ver); }
+    if (await load([new File([buf], 'data.json.gz')], { auto: true })) { $('#toast').classList.remove('on'); S.key = true; kv('key', L.keyText(key)); kv('packVer', pack.ver + FMT); }
   } catch (e) { console.warn(e); toast('取り込めませんでした。電波のよい所で、もう一度お試しください'); } finally { pack.busy = false; }
 }
 /** 単語データが新しくなっていたら、裏で入れ替える（学習の記録はそのまま） */
 async function refreshPack(key, have) {
   if (!key) return;
   await checkPack();
-  if (!pack.ver || pack.ver === have) return;
-  try { const buf = await getPack(key); if (buf && await load([new File([buf], 'data.json.gz')], { quiet: true })) { kv('packVer', pack.ver); toast('単語データを新しくしました'); } } catch (e) { console.warn(e); }
+  if (!pack.ver || pack.ver + FMT === have) return;
+  try { const buf = await getPack(key); if (buf && await load([new File([buf], 'data.json.gz')], { quiet: true })) { kv('packVer', pack.ver + FMT); toast('単語データを新しくしました'); if (S.tab === 'home' && !S.on && !stack.length) draw(); } } catch (e) { console.warn(e); }
 }
 
 // ---------- 読み込み・書き出し ----------
@@ -624,6 +628,7 @@ async function load(files, { auto, quiet } = {}) {
     },
     async prog(list) { const put = L.mergeProg(S.prog, list); put.forEach(p => S.prog.set(p.id, p)); await DB.put('prog', put); progs += put.length; },
     async detail(list) { pend.push(...list); if (S.words.length && pend.length >= 200) await putDet(pend.splice(0)); },
+    async gal(l) { await kv('gal', l); setGalaxies(l); },
     async meta(m) { if (m.log) { for (const [k, v] of Object.entries(m.log)) S.log[k] = Math.max(S.log[k] || 0, v); await kv('log', S.log); } if (m.cfg) { S.cfg = { ...L.DEFAULT_CFG, ...m.cfg }; kv('cfg', S.cfg); } },
   };
   for (const f of files) {
@@ -744,6 +749,25 @@ async function openWord(id, after) {
   if (S.set.sound !== 'off') say(w.w, w.ar);
 }
 
+// ---------- ことばの銀河 ----------
+let gal = [], galOf = new Map();
+function setGalaxies(l) { gal = l.map(L.parseGalaxy); galOf = L.galaxyIndex(gal); starId = null; }
+const galFor = t => { const x = galOf.get(L.starKey(t)); return x ? { g: gal[x.i], i: x.i, w: t } : null; };
+let starId; // 星の単語 → 教材の単語
+const findStar = t => { if (!starId) { starId = new Map(); for (const w of S.words) { const k = L.starKey(w.w); if (!starId.has(k) || S.prog.has(w.id)) starId.set(k, w.id); } } const id = starId.get(L.starKey(t)); return id ? { id, known: S.prog.has(id) } : null; };
+/** 出会った単語が中心にある銀河から選ぶ（知っている単語を足がかりにすると覚えやすいため） */
+function pickGalaxy(not = -1, seed = Math.random()) {
+  const l = [...new Set([...S.prog.keys()].map(id => { const w = word(id), x = w && galOf.get(L.starKey(w.w)); return x && x.r < 2 ? x.i : -1; }))].filter(i => i >= 0 && i !== not);
+  const i = l.length ? l[Math.floor(seed * l.length)] : Math.floor(seed * gal.length); return { g: gal[i], i, w: gal[i].a[0].w };
+}
+const galBtn = w => (galFor(w.w) && !DEMO ? `<button class="tosky" data-gal="${esc(w.w)}"><i></i><span>似ている言葉・反対の言葉</span><b>銀河で見る</b></button>` : '');
+async function openGalaxy(first) {
+  if (!first) return;
+  let m; try { m = await import('./galaxy.js'); } catch { toast('いまは開けませんでした。もう一度お試しください'); return; }
+  const e = openLayer('', 'gx');
+  m.mount(e, { first, find: findStar, jump: galFor, next: i => pickGalaxy(i), say: t => { if (S.set.sound !== 'off') say(t, 0); }, fx, open: id => openWord(id), close: back });
+}
+
 // ---------- 設定 ----------
 function drawSettings(e) {
   const v = S.set;
@@ -787,7 +811,7 @@ async function boot() {
   const g = Object.fromEntries(k.map(x => [x.id, x.v]));
   Object.assign(S.set, g.set); S.cfg = { ...L.DEFAULT_CFG, ...g.cfg }; S.log = g.log || {}; S.detN = g.detN || 0; S.backup = g.backup || 0; S.key = !!g.key; S.skip = g.skip || {};
   S.decks = decks.sort((a, b) => ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(a.id) - ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(b.id)); indexWords();
-  S.prog = new Map(prog.map(p => [p.id, p]));
+  S.prog = new Map(prog.map(p => [p.id, p])); setGalaxies(g.gal || []);
   applySet();
   if (linkKey()) $('link[rel=manifest]')?.remove(); // 合言葉つきのまま、ホーム画面に追加できるようにする
   if (DEMO) await L.importFile(new Blob([window.__DEMO__]), { deck: (id, w) => { S.decks.push({ id, words: w }); }, prog: l => l.forEach(p => S.prog.set(p.id, p)), detail: async l => { const o = l.map(x => ({ id: `${x.deck}:${x.w}`, d: x.d })); await DB.put('det', o); S.detN += o.length; } }).then(indexWords);

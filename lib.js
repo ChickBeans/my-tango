@@ -485,6 +485,7 @@ export async function importFile(file, sink, name = file.name || '') {
     if (!ok) return 0;
     if (o.deck && !o.d) { await flush(); deck = o.deck; }
     else if (o.p) prog.push(o.p);
+    else if (o.gal) await sink.gal?.(o.gal);
     else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
     else if (o.w) words.push(o);
   }
@@ -503,4 +504,18 @@ export async function packKey(text, salt) {
 export async function openPack(buf, text) {
   const b = new Uint8Array(buf);
   try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(16, 28) }, await packKey(text, b.slice(0, 16)), b.slice(28)); } catch { return null; }
+}
+
+// ---------- ことばの銀河（近い意味と反対の意味の集まり）----------
+export const starKey = s => s.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\b(sth\/sb|sb\/sth|sth|sb)\b/g, '').replace(/[.?!…,]+$/, '').replace(/\s+/g, ' ').trim();
+/** 「中心=意味;近い順に…|反対の中心=意味;…」→ {a:[{w,j}], b:[{w,j}]} */
+export function parseGalaxy(line) {
+  const side = t => (t || '').split(';').filter(Boolean).map(x => { const i = x.indexOf('='); return { w: x.slice(0, i).trim(), j: x.slice(i + 1).trim() }; });
+  const [a, b] = line.split('|'); return { a: side(a), b: side(b) };
+}
+/** 単語 → いちばん中心に近い銀河 */
+export function galaxyIndex(list) {
+  const m = new Map();
+  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || r < old.r) m.set(key, { i, r }); })));
+  return m;
 }
