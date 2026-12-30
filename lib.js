@@ -173,14 +173,14 @@ export function pools(words, prog, cfg, today) {
   fresh.sort((a, b) => any(cfg.f, b[2].f) - any(cfg.f, a[2].f) || b[0] - a[0] || a[1] - b[1]);
   return { due: due.map(x => x[2]), fresh: fresh.map(x => x[2]) };
 }
-/** 1回の長さ。n=語数、f=そのうち新しい単語 */
-export const SIZE = { s: { n: 5, f: 2, name: 'さっと', min: 2 }, m: { n: 10, f: 3, name: 'ふつう', min: 3 }, l: { n: 20, f: 4, name: 'たっぷり', min: 6 } };
+/** すすめ方。n=ひと回りの語数、f=そのうち新しい単語。e（エンドレス）は、やめるまで lap でつないでいく */
+export const SIZE = { e: { n: 10, f: 3, cap: 3, name: 'エンドレス' }, s: { n: 5, f: 2, name: 'さっと', min: 2 }, m: { n: 10, f: 3, name: 'ふつう', min: 3 }, l: { n: 20, f: 4, name: 'たっぷり', min: 6 } };
 /** きょう出すもの。cand は新しい単語の候補で、ここから need 語を自分で選ぶ。skip は前に選ばなかった回数（後ろへ回す） */
 export function preview(words, prog, cfg, today, size = 'm', skip = {}) {
-  const { due, fresh } = pools(words, prog, cfg, today), { n, f } = SIZE[size] || SIZE.m;
+  const { due, fresh } = pools(words, prog, cfg, today), { n, f, cap = Math.ceil(n / 2) } = SIZE[size] || SIZE.m;
   let need = cfg.mode === 'review' ? 0 : Math.min(fresh.length, cfg.mode === 'new' ? Math.ceil(n / 2) : f);
   let r = cfg.mode === 'new' ? 0 : Math.min(due.length, n - need);
-  if (cfg.mode === 'mix' && r < n - need) need = Math.min(fresh.length, Math.max(need, Math.min(Math.ceil(n / 2), n - r))); // 復習が足りないぶんは新しい単語で。ただし詰め込まない
+  if (cfg.mode === 'mix' && r < n - need) need = Math.min(fresh.length, Math.max(need, Math.min(cap, n - r))); // 復習が足りないぶんは新しい単語で。ただし詰め込まない
   // 苦手ばかり続くとつらいので、得意なもの（瞬発クリア以上）と苦手なものを交互に。最初は得意なものから
   const good = due.filter(w => prog.get(w.id).s >= 3), weak = due.filter(w => prog.get(w.id).s < 3), R = [];
   while (R.length < r) { const [a, b] = R.length % 2 ? [weak, good] : [good, weak]; R.push((a.length ? a : b).shift()); }
@@ -206,12 +206,22 @@ export function makeSteps(fresh, review, form = 'mix') {
     } else if (N.length && (!R.length || (out.length && !(last && out.at(-2)?.t === 'meet') && left <= meets() && review.length - R.length >= Math.min(left, 1)))) {
       const id = N.shift(); out.push({ t: 'meet', id }); wait.push({ at: out.length + 2, step: ask(id, 'tile'), again: true });
     } else {
-      const x = R.shift(), t = (turn[x.s] = (turn[x.s] ?? -1) + 1); out.push(ask(x.id, (kinds[x.s] || kinds[1])[t % 2]));
+      const x = R.shift(), t = (turn[x.s] = (turn[x.s] ?? -1) + 1), y = ask(x.id, (kinds[x.s] || kinds[1])[t % 2]); out.push(x.re ? { ...y, re: 1 } : y);
     }
   }
   const ids = [...new Set([...fresh, ...review.map(x => x.id)])].slice(0, 5);
   if (ids.length >= 3) out.push({ t: 'pair', ids });
   return out;
+}
+/**
+ * エンドレスの、つぎのひと回り。back は、さっき出会った単語と思い出せなかった単語（古い順）。
+ * 少し間をおいてもう一度出す。back がたまっているあいだは、新しい単語をへらす。出すものがなければ steps は空。
+ */
+export function lap(words, prog, cfg, today, skip, back, form) {
+  const p = preview(words, prog, cfg, today, 'e', skip), re = back.slice(0, Math.max(4, SIZE.e.n - p.review.length - p.need));
+  const need = Math.max(0, p.need - ((back.length - re.length) >> 1)), R = p.review.map(id => ({ id, s: prog.get(id).s }));
+  re.forEach((id, i) => R.splice(Math.min(R.length, 2 + i * 3), 0, { id, s: prog.get(id)?.s || 1, re: 1 }));
+  return { steps: makeSteps(p.cand.slice(0, need), R, form), back: back.slice(re.length) };
 }
 /** 思い出せなかった単語は、同じ回のうちに少しあとでもう一度（最後のペアそろえよりは前） */
 export function again(q, i, step) {
