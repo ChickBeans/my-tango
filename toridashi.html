@@ -389,7 +389,7 @@ function streak(log, today) {
 }
 
 // ---------- 単語ページ（Notion の Markdown 書き出し）----------
-const clean = l => l
+const clean = l => l.replace(/<\/?u>/g, '')
   .replace(/\[🎧\]\(.*\)\s*$/u, '')
   .replace(/^\s*(?:>\s*)?(?:[*\-]\s+)?/, '').replace(/^#{1,6}\s+/, '')
   .replace(/\*\*/g, '').replace(/`/g, '').trim();
@@ -429,7 +429,7 @@ function parsePage(md) {
       const m = /^(?:😎|👔)?\s*(カジュアル|フォーマル)な場面[:：]/u.exec(l);
       if (m) { sub = m[1]; continue; }
       if (sub) { d.note[sub] = (d.note[sub] ? d.note[sub] + '\n' : '') + l; continue; }
-      if (l.startsWith('「') && d.scene.length && !d.scene.at(-1)[1]) d.scene.at(-1)[1] = l; else d.scene.push([l, '']);
+      if (d.scene.length && !d.scene.at(-1)[1]) d.scene.at(-1)[1] = l; else d.scene.push([l, '']);
     } else if (sec === 'etym') d.etym += (d.etym ? '\n' : '') + l;
     else if (sec === 'pron') { if (l.startsWith('■') && !d.ipa) d.ipa = l.slice(1).trim().replace(/^[/[]|[/\]]$/g, ''); }
     else if (sec === 'ex') {
@@ -568,6 +568,7 @@ async function importFile(file, sink, name = file.name || '') {
     if (o.deck && !o.d) { await flush(); deck = o.deck; }
     else if (o.p) prog.push(o.p);
     else if (o.gal) await sink.gal?.(o.gal);
+    else if (o.gal2) await sink.gal2?.(o.gal2);
     else if (o.syl) await sink.syl?.(o.syl);
     else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
     else if (o.w) words.push(o);
@@ -589,6 +590,18 @@ async function openPack(buf, text) {
   try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(16, 28) }, await packKey(text, b.slice(0, 16)), b.slice(28)); } catch { return null; }
 }
 
+/** くわしい解説は重いので、20語ずつの小さい鍵つきファイル（more/番号.bin）に分けてある。鍵は全部で1つ */
+const moreKey = text => packKey(text, new TextEncoder().encode('vocabank-more-01'));
+async function openMore(buf, key) {
+  const b = new Uint8Array(buf), z = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, key, b.slice(12));
+  return JSON.parse(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+}
+/** 最初から入っている分（d）に、くわしい解説（x）を足す */
+function addMore(d, x) {
+  const { why = {}, ...o } = x; for (const k of ['syn', 'ant', 'der']) (d[k] || []).forEach((r, i) => { r[2] = why[k]?.[i] || r[2] || ''; });
+  return Object.assign(d, o, { full: 1 });
+}
+
 // ---------- ことばの銀河（近い意味と反対の意味の集まり）----------
 const starKey = s => s.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\b(sth\/sb|sb\/sth|sth|sb)\b/g, '').replace(/[.?!…,]+$/, '').replace(/\s+/g, ' ').trim();
 /** 「中心=意味;近い順に…|反対の中心=意味;…」→ {a:[{w,j}], b:[{w,j}]} */
@@ -596,24 +609,22 @@ function parseGalaxy(line) {
   const side = t => (t || '').split(';').filter(Boolean).map(x => { const i = x.indexOf('='); return { w: x.slice(0, i).trim(), j: x.slice(i + 1).trim() }; });
   const [a, b] = line.split('|'); return { a: side(a), b: side(b) };
 }
-/** 単語 → いちばん中心に近い銀河 */
-function galaxyIndex(list) {
+/** 単語 → いちばん中心に近い銀河。hand：手で作った銀河の数（はじめの hand 個）。そこにある単語は、必ずそちらを使う */
+function galaxyIndex(list, hand = list.length) {
   const m = new Map();
-  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || r < old.r) m.set(key, { i, r }); })));
+  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || (r < old.r && (i < hand || old.i >= hand))) m.set(key, { i, r }); })));
   return m;
 }
 
 const $ = s => document.querySelector(s), show = id => ['a', 'b', 'c'].forEach(x => { $('#' + x).hidden = x !== id; });
 const LIMIT = 8e6; // 1つのファイルの大きさの目安（文字数）
-// アプリで使うものだけにする。長い解説（感覚・語源・使い分けの説明）は大きいので持ち出さない
-const slim = d => ({ ipa: d.ipa, ex: d.ex.map(e => ({ tags: e.tags, en: e.en, ja: e.ja, k: e.k, kj: e.kj })), coll: d.coll, syn: d.syn.map(x => x.slice(0, 2)), ant: d.ant.map(x => x.slice(0, 2)), der: d.der.map(x => x.slice(0, 2)) });
 const b64 = async blob => { // 3の倍数ずつ区切って文字にする
   const u = new Uint8Array(await blob.arrayBuffer()), out = [], N = 3 * 8192; for (let i = 0; i < u.length; i += N) out.push(btoa(String.fromCharCode(...u.subarray(i, i + N)))); return new Blob(['vocabank\n', ...out], { type: 'text/csv' });
 };
 const gz = parts => new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).blob();
 $('input').onchange = async ev => {
   const files = [...ev.target.files]; if (!files.length) return; show('b');
-  const st = { pages: 0, ex: 0, empty: [], broken: [], kinds: {}, folders: {}, sample: [] }, decks = {}, det = new Map(), total = files.reduce((n, f) => n + f.size, 0); let done = 0, tick = 0, shown = '';
+  const st = { pages: 0, ex: 0, empty: [], broken: [], kinds: {}, folders: {}, sample: [] }, decks = {}, det = new Map(), book = new Map(), total = files.reduce((n, f) => n + f.size, 0); let done = 0, tick = 0, shown = '';
   const walk = async (blob, depth) => {
     for await (const e of unzip(blob)) {
       const ext = (/\.([a-z0-9]{1,5})$/i.exec(e.name) || [, 'なし'])[1].toLowerCase(); const k = (st.kinds[ext] ||= [0, 0]); k[0]++; k[1] += e.size;
@@ -621,9 +632,9 @@ $('input').onchange = async ev => {
         if (ext === 'zip' && depth < 3) await walk(await e.blob(), depth + 1);
         else if (ext === 'md') {
           const md = await (await e.blob()).text(), d = parsePage(md), dir = e.name.split('/').slice(-2, -1)[0] || ''; st.folders[dir] = (st.folders[dir] || 0) + 1;
-          if (d.title && hasDetail(d)) { const deck = deckName(dir || e.name), key = `${deck}:${d.title}`; if (!det.has(key)) { st.pages++; st.ex += d.ex.length; decks[deck] = (decks[deck] || 0) + 1; } det.set(key, JSON.stringify({ det: { deck, w: d.title, d: slim(d) } })); if (st.pages % 1200 === 1 && st.sample.length < 8) st.sample.push(md.slice(0, 12000)); }
+          if (d.title && hasDetail(d)) { const deck = deckName(dir || e.name), key = `${deck}:${d.title}`; if (!det.has(key)) { st.pages++; st.ex += d.ex.length; decks[deck] = (decks[deck] || 0) + 1; } det.set(key, JSON.stringify({ det: { deck, w: d.title, d } })); if (st.pages % 1200 === 1 && st.sample.length < 8) st.sample.push(md.slice(0, 12000)); }
           else if (st.empty.length < 12) st.empty.push([e.name, md.slice(0, 1500)]);
-        }
+        } else if (/_all\.csv$/i.test(e.name)) { const rows = parseCSV(await (await e.blob()).text()), deck = deckName(e.name); for (const r of rows.slice(1)) if (r[0]?.trim()) book.set(`${deck}:${r[0].trim()}`, 1); }
       } catch (err) { if (st.broken.length < 12) st.broken.push([e.name, String(err)]); }
       if (ext !== 'zip') done += e.size; if (++tick % 40 === 0) { shown = st.pages.toLocaleString(); $('#msg').textContent = `${shown} 語分を取り出しました…`; $('.bar i').style.width = Math.min(96, (done / total) * 96) + '%'; await new Promise(r => setTimeout(r)); }
     }
@@ -632,10 +643,12 @@ $('input').onchange = async ev => {
   const c = $('#c'); if (!det.size) {
     c.innerHTML = '<p><b>単語ページが見つかりませんでした</b></p><p class="mu">この画面の写真を送ってください。</p><p class="mu" id="why"></p>'; $('#why').textContent = '中身：' + (Object.entries(st.kinds).map(([k, v]) => `${k} ${v[0]}個`).join('、') || 'なし') + (st.broken[0] ? `／${st.broken[0][1]}` : ''); show('c'); return;
   }
+  st.book = book.size; st.lack = [...book.keys()].filter(k => !det.has(k) && decks[k.slice(0, k.indexOf(':'))]).length; // 単語帳にあるのに、ページがなかった語
   $('#msg').textContent = '小さくまとめています…'; const outs = []; let part = [], size = 0;
   const first = `${JSON.stringify({ vocabank: 1, kind: 'det', stat: st, decks })}\n`, push = async () => { if (part.length) outs.push(await b64(await gz([outs.length ? '{"vocabank":1}\n' : first, part.join('\n'), '\n']))); part = []; size = 0; };
   for (const l of det.values()) { part.push(l); size += l.length; if (size > LIMIT) await push(); } await push();
   c.innerHTML = '<p><b id="ok"></b></p><p class="mu" id="how"></p>'; $('#ok').textContent = `できました。${st.pages.toLocaleString()} 語分、例文 ${st.ex.toLocaleString()} 個`;
+  if (st.lack > st.pages * 0.01) { const w = document.createElement('p'); w.id = 'lack'; w.innerHTML = '<b></b><br>書き出しが「…Part-1.zip」「…Part-2.zip」のように分かれていることがあります。もう1つあれば、このページを開き直して、両方をいっしょに選んでください。なければ、このまま保存して大丈夫です。'; w.firstChild.textContent = `あと ${st.lack.toLocaleString()} 語分のページが、この ZIP には入っていません。`; c.append(w); }
   const name = Object.keys(decks).sort((x, y) => decks[y] - decks[x])[0].replace(/[^A-Za-z0-9]+/g, '-').slice(0, 30) || 'data', out = outs.map((o, i) => new File([o], `vocabank-${name}-${i + 1}.csv`, { type: 'text/csv' })), mb = f => `約${Math.max(1, Math.round(f.size / 1e6))}MB`;
   const down = f => { const l = document.createElement('a'); l.href = URL.createObjectURL(f); l.download = f.name; document.body.append(l); l.click(); l.remove(); };
   const add = (t, fn, cls = '') => { const b = document.createElement('button'); b.textContent = t; b.className = cls; b.onclick = fn; c.append(b); };

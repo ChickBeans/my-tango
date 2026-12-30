@@ -367,7 +367,7 @@ export function streak(log, today) {
 }
 
 // ---------- 単語ページ（Notion の Markdown 書き出し）----------
-const clean = l => l
+const clean = l => l.replace(/<\/?u>/g, '')
   .replace(/\[🎧\]\(.*\)\s*$/u, '')
   .replace(/^\s*(?:>\s*)?(?:[*\-]\s+)?/, '').replace(/^#{1,6}\s+/, '')
   .replace(/\*\*/g, '').replace(/`/g, '').trim();
@@ -407,7 +407,7 @@ export function parsePage(md) {
       const m = /^(?:😎|👔)?\s*(カジュアル|フォーマル)な場面[:：]/u.exec(l);
       if (m) { sub = m[1]; continue; }
       if (sub) { d.note[sub] = (d.note[sub] ? d.note[sub] + '\n' : '') + l; continue; }
-      if (l.startsWith('「') && d.scene.length && !d.scene.at(-1)[1]) d.scene.at(-1)[1] = l; else d.scene.push([l, '']);
+      if (d.scene.length && !d.scene.at(-1)[1]) d.scene.at(-1)[1] = l; else d.scene.push([l, '']);
     } else if (sec === 'etym') d.etym += (d.etym ? '\n' : '') + l;
     else if (sec === 'pron') { if (l.startsWith('■') && !d.ipa) d.ipa = l.slice(1).trim().replace(/^[/[]|[/\]]$/g, ''); }
     else if (sec === 'ex') {
@@ -546,6 +546,7 @@ export async function importFile(file, sink, name = file.name || '') {
     if (o.deck && !o.d) { await flush(); deck = o.deck; }
     else if (o.p) prog.push(o.p);
     else if (o.gal) await sink.gal?.(o.gal);
+    else if (o.gal2) await sink.gal2?.(o.gal2);
     else if (o.syl) await sink.syl?.(o.syl);
     else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
     else if (o.w) words.push(o);
@@ -567,6 +568,18 @@ export async function openPack(buf, text) {
   try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(16, 28) }, await packKey(text, b.slice(0, 16)), b.slice(28)); } catch { return null; }
 }
 
+/** くわしい解説は重いので、20語ずつの小さい鍵つきファイル（more/番号.bin）に分けてある。鍵は全部で1つ */
+export const moreKey = text => packKey(text, new TextEncoder().encode('vocabank-more-01'));
+export async function openMore(buf, key) {
+  const b = new Uint8Array(buf), z = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, key, b.slice(12));
+  return JSON.parse(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+}
+/** 最初から入っている分（d）に、くわしい解説（x）を足す */
+export function addMore(d, x) {
+  const { why = {}, ...o } = x; for (const k of ['syn', 'ant', 'der']) (d[k] || []).forEach((r, i) => { r[2] = why[k]?.[i] || r[2] || ''; });
+  return Object.assign(d, o, { full: 1 });
+}
+
 // ---------- ことばの銀河（近い意味と反対の意味の集まり）----------
 export const starKey = s => s.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\b(sth\/sb|sb\/sth|sth|sb)\b/g, '').replace(/[.?!…,]+$/, '').replace(/\s+/g, ' ').trim();
 /** 「中心=意味;近い順に…|反対の中心=意味;…」→ {a:[{w,j}], b:[{w,j}]} */
@@ -574,9 +587,9 @@ export function parseGalaxy(line) {
   const side = t => (t || '').split(';').filter(Boolean).map(x => { const i = x.indexOf('='); return { w: x.slice(0, i).trim(), j: x.slice(i + 1).trim() }; });
   const [a, b] = line.split('|'); return { a: side(a), b: side(b) };
 }
-/** 単語 → いちばん中心に近い銀河 */
-export function galaxyIndex(list) {
+/** 単語 → いちばん中心に近い銀河。hand：手で作った銀河の数（はじめの hand 個）。そこにある単語は、必ずそちらを使う */
+export function galaxyIndex(list, hand = list.length) {
   const m = new Map();
-  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || r < old.r) m.set(key, { i, r }); })));
+  list.forEach((g, i) => [g.a, g.b].forEach((side, k) => side.forEach((x, n) => { const key = starKey(x.w), r = n * 2 + k, old = m.get(key); if (!old || (r < old.r && (i < hand || old.i >= hand))) m.set(key, { i, r }); })));
   return m;
 }

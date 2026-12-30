@@ -44,7 +44,7 @@ const save = (s, list) => DB.put(s, list).catch(() => toast('保存できませ�
 // ---------- 状態 ----------
 const S = {
   decks: [], words: [], by: new Map(), prog: new Map(), detN: 0,
-  set: { theme: 'auto', size: 'm', sound: 'ans', answer: 'both', tab: 'ex', fx: 'on', form: 'mix', run: 'e' }, cfg: { ...L.DEFAULT_CFG }, log: {}, backup: 0,
+  set: { theme: 'auto', size: 'm', sound: 'ans', answer: 'both', pane: 'feel', fx: 'on', form: 'mix', run: 'e' }, cfg: { ...L.DEFAULT_CFG }, log: {}, backup: 0,
   tab: 'home', sess: null, v: null, undo: null, skip: {}, on: false, lock: 0, open: false, fin: false, base: 0,
 };
 const kv = (id, v) => save('kv', [{ id, v }]);
@@ -303,46 +303,65 @@ function answerHTML(w, d, on = 0) {
   <div class="mean ${S.set.answer === 'en' ? 'hideja' : ''}">${meaningHTML(w)}</div>
   ${exsHTML(w, d?.ex, on)}
   ${w.core || w.emo ? `<div class="core">${esc(w.core)}${w.emo ? `<span class="emo">${esc(w.emo)}</span>` : ''}</div>` : ''}
-  ${galBtn(w)}<button class="more" aria-expanded="${S.open}">くわしく${I.down}</button><div class="det"></div>`;
+  ${galBtn(w, d)}<div class="det"></div>`;
 }
 const q = encodeURIComponent;
 const MARK = ['×', '△', '○', '◎'], FIT = ['フォーマル', 'カジュアル', '日常会話', 'ビジネス', 'アカデミック'];
-const TABS = [['ex', '例文'], ['coll', '連語'], ['rel', '関連語'], ['feel', '感覚'], ['info', '語源・情報']];
+const TABS = [['feel', '感覚'], ['rel', '似た言葉'], ['coll', '連語'], ['ex', '例文'], ['info', '語源・情報']];
 const links = w => `<div class="links"><a target="_blank" rel="noopener noreferrer" href="https://www.google.co.jp/search?q=${q(w.w)}&hl=en&tbm=isch">画像</a><a target="_blank" rel="noopener noreferrer" href="https://youglish.com/pronounce/${q(w.w)}/english?">YouGlish</a><a target="_blank" rel="noopener noreferrer" href="https://www.playphrase.me/#/search?q=${q(w.w)}">洋画</a><a target="_blank" rel="noopener noreferrer" href="https://dictionary.reverso.net/english-definition/${q(w.w)}#translation=japanese">辞書</a></div>`;
 function pane(tab, w, d) {
-  if (tab === 'ex') return d.ex.map(e => `<div class="it">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div>${e.k ? `<div class="kata"><i>型</i><b class="en">${esc(e.k)}</b><span>${esc(e.kj)}</span></div>` : ''}${e.tips.map(t => `<p class="tip">${esc(t)}</p>`).join('')}</div>`).join('');
+  if (tab !== 'coll' && tab !== 'rel' && d?.m >= 0 && !d.full) return `<p class="tip">${esc(d.ng || '読み込んでいます')}</p>`;
+  if (tab === 'ex') return (d.ex2 || d.ex).map(e => `<div class="it">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div>${e.k ? `<div class="kata"><i>型</i><b class="en">${esc(e.k)}</b><span>${esc(e.kj)}</span></div>` : ''}${(e.tips || []).map(t => `<p class="tip">${esc(t)}</p>`).join('')}</div>`).join('');
   if (tab === 'coll') return d.coll.map(([a, b]) => sayBtn(a, w, `<div><b class="en">${hl(a, w.w)}</b><span>${esc(b)}</span></div>${I.speak}`, 'pr')).join('') + `<h3>本物の使われ方を見る</h3>${links(w)}`;
-  if (tab === 'rel') return [['似ている言葉', d.syn], ['反対の言葉', d.ant], ['仲間の言葉', d.der]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(([a, b, t]) => `<div class="it">${sayBtn(a, w, `<b>${esc(a)}</b>　${esc(b)}${I.speak}`, 's en')}<p class="tip">${esc(t)}</p></div>`).join('')}`).join('');
+  if (tab === 'rel') return [['似ている言葉', d.syn], ['反対の言葉', d.ant], ['仲間の言葉', d.der]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(([a, b, t]) => `<div class="it">${sayBtn(a, w, `<b>${esc(a)}</b>　${esc(b)}${I.speak}`, 's en')}${t ? `<p class="tip">${esc(t)}</p>` : ''}</div>`).join('')}`).join('');
   if (tab === 'feel') return `${d.core ? `<h3>コアイメージ</h3><p class="tip">${esc(d.core)}</p>` : ''}${d.tree.map(t => `<div class="it"><b>${esc(t.t)}</b><p class="tip">${esc(t.n)}</p>${t.e ? `<div class="en">${esc(t.e)}</div>` : ''}</div>`).join('')}${[['話すとき', d.speak], ['聞くとき', d.hear]].filter(x => x[1].length).map(([h, l]) => `<h3>${h}</h3>${l.map(t => `<p class="tip">${esc(t)}</p>`).join('')}`).join('')}${d.scene.length ? `<h3>使う場面</h3>${d.scene.map(([a, b]) => `<div class="it"><b>${esc(a)}</b><p class="tip">${esc(b)}</p></div>`).join('')}` : ''}`;
   const n = d?.note || {}, row = (k, v, note) => (v ? `<div class="kv"><span>${k}</span><div>${esc(v)}${note ? `<p class="tip">${esc(note)}</p>` : ''}</div></div>` : '');
-  return `${d?.etym ? `<h3>語源</h3><p class="tip">${esc(d.etym)}</p>` : ''}<div class="fit">${w.sc.map((v, i) => `<div><b>${MARK[v]}</b>${FIT[i]}</div>`).join('')}</div>${links(w)}
-  ${row('頻出度', L.FREQ[w.f], n.freq)}${row('難易度', `${L.LEVELS[w.lv]}（${L.LEVEL_NOTE[w.lv]}）`, n.level)}${row('スラング度', '★'.repeat(w.sl) + '☆'.repeat(5 - w.sl), n.slang)}${row('トピック', w.tp.join('　'))}${row('地域', ['グローバル共通', 'アメリカ英語', 'イギリス英語'][w.ar], n.area)}${row('カジュアル', n['カジュアル'])}${row('フォーマル', n['フォーマル'])}`;
+  return `${d?.etym ? `<h3>語源</h3><p class="tip">${esc(d.etym)}</p>` : ''}<h3>合う場面</h3><div class="fit">${w.sc.map((v, i) => `<div><b>${MARK[v]}</b>${FIT[i]}</div>`).join('')}</div>${row('カジュアル', n['カジュアル'])}${row('フォーマル', n['フォーマル'])}${links(w)}
+  ${row('頻出度', L.FREQ[w.f], n.freq)}${row('難易度', `${L.LEVELS[w.lv]}（${L.LEVEL_NOTE[w.lv]}）`, n.level)}${row('スラング度', '★'.repeat(w.sl) + '☆'.repeat(5 - w.sl), n.slang)}${row('地域', ['グローバル共通', 'アメリカ英語', 'イギリス英語'][w.ar], n.area)}${row('トピック', w.tp.join('　'))}`;
 }
 function drawDetail(root, w, d) {
-  const box = $('.det', root), m = $('.more', root);
-  m.setAttribute('aria-expanded', S.open);
-  if (!S.open) { box.innerHTML = ''; m.innerHTML = `くわしく${I.down}`; return; }
-  m.innerHTML = 'とじる';
-  const has = { ex: d && (d.ex.some(e => e.k || e.tips.length) || (d.ex.length > 1 && !L.scened(d.ex))), coll: d?.coll.length, rel: d && d.syn.length + d.ant.length + d.der.length, feel: d && d.speak.length + d.hear.length + d.scene.length + d.tree.length, info: 1 };
+  const box = $('.det', root), wait = d?.m >= 0 && !d.full;
+  const has = { ex: d && (wait || d.ex2?.length || d.ex.some(e => e.k || e.tips.length) || (d.ex.length > 1 && !L.scened(d.ex))), coll: d?.coll.length, rel: d && d.syn.length + d.ant.length + d.der.length, feel: d && (wait || d.speak.length + d.hear.length + d.scene.length + d.tree.length), info: 1 };
   const tabs = TABS.filter(([k]) => has[k]);
-  const t = has[S.set.tab] ? S.set.tab : tabs[0][0];
-  box.innerHTML = `${tabs.length > 1 ? `<div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === t}">${n}</button>`).join('')}</div>` : ''}<div class="pane">${pane(t, w, d)}</div>`;
+  const t = has[S.set.pane] ? S.set.pane : tabs[0][0];
+  box.innerHTML = `<div class="tabs" role="tablist" aria-label="くわしい解説">${tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${S.open && k === t}">${n}</button>`).join('')}</div>${S.open ? `<div class="pane">${pane(t, w, d)}<button class="shut">とじる</button></div>` : ''}`;
+  if (S.open && wait && !d.ng) deep(w.id, d).then(() => { if (box.isConnected) drawDetail(root, w, d); });
 }
-/** 答えの中のボタン（発音・くわしく・タブ・日本語を見る） */
+// ---------- くわしい解説（重いので、見る単語の分だけ読む。一度読めば端末に残る）----------
+let mKey; const mBusy = new Map();
+function deep(id, d) {
+  const m = d?.m; if (!(m >= 0) || d.full) return Promise.resolve();
+  if (!mBusy.has(m)) mBusy.set(m, (async () => {
+    const key = await (mKey ??= DB.get('kv', 'key').then(k => L.moreKey(k.v))), r = await fetch(`more/${m}.bin`); if (!r.ok) throw new Error(`more ${r.status}`);
+    const put = []; for (const [i, x] of Object.entries(await L.openMore(await r.arrayBuffer(), key))) { const o = await DB.get('det', i), c = detCache.get(i); if (o?.d.m !== m) continue; L.addMore(o.d, x); put.push(o); if (c) L.addMore(c, x); }
+    await DB.put('det', put);
+  })().finally(() => mBusy.delete(m)));
+  return mBusy.get(m).then(async () => { if (!d.full) { const o = await DB.get('det', id); if (!o?.d.full) throw new Error('この単語がない'); Object.assign(d, fill(o.d)); } }).catch(e => { console.warn(String(e)); d.ng = 'いまは読み込めませんでした。電波のある所で、もう一度開いてください'; setTimeout(() => { delete d.ng; }, 3000); });
+}
+/** その回に出る単語の解説を、裏で先に読んでおく（待たせない・電波が切れても見られるように） */
+let aheadOf = null;
+async function ahead() {
+  const q = S.sess?.q; if (!q || aheadOf === q || !S.key || DEMO) return; aheadOf = q;
+  for (const id of new Set(q.flatMap(x => x.ids || [x.id]))) { if (aheadOf !== q) return; const d = await detail(id); await deep(id, d); if (d?.ng) { aheadOf = null; return; } }
+}
+/** 答えの中のボタン（発音・解説のタブ・日本語を見る） */
 function wireAnswer(root, w, d, onEx) {
   root.onclick = e => {
     const b = e.target.closest('button');
     if (e.target.closest('.hideja')) { $('.mean', root).classList.remove('hideja'); return; }
     if (!b) return;
-    if (b.dataset.gal) { openGalaxy(galFor(b.dataset.gal)); return; }
+    if (b.dataset.gal) { wholeSky().then(() => openGalaxy(galFor(b.dataset.gal))); return; }
     if (b.dataset.x) { // 場面を切り替えて、その文を聞く
       const i = +b.dataset.x, x = b.closest('.exs'); if (x) x.outerHTML = exsHTML(w, d.ex, i); onEx?.(i);
       if (S.set.sound !== 'off') say(d.ex[i].en, w.ar);
     } else if (b.dataset.say) say(b.dataset.say, +b.dataset.ar);
-    else if (b.classList.contains('more')) { S.open = !S.open; drawDetail(root, w, d); if (S.open) b.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
-    else if (b.dataset.tab) { S.set.tab = b.dataset.tab; kv('set', S.set); drawDetail(root, w, d); $('.more', root).scrollIntoView({ block: 'start' }); }
+    else if (b.classList.contains('shut')) { S.open = false; drawDetail(root, w, d); }
+    else if (b.dataset.tab) { // もう一度押すと、とじる
+      if (S.open && b.getAttribute('aria-selected') === 'true') { S.open = false; drawDetail(root, w, d); return; }
+      S.open = true; S.set.pane = b.dataset.tab; kv('set', S.set); drawDetail(root, w, d); $('.det', root).scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
   };
-  if (S.open) drawDetail(root, w, d);
+  drawDetail(root, w, d);
 }
 const fill = d => d && { ipa: '', core: '', tree: [], speak: [], hear: [], scene: [], etym: '', coll: [], syn: [], ant: [], der: [], note: {}, ...d, ex: (d.ex || []).map(e => ({ tags: [], k: '', kj: '', tips: [], ...e })) };
 const detCache = new Map();
@@ -395,7 +414,7 @@ async function draw() {
   if (S.on && S.sess) {
     if (S.sess.st === 'pick') return drawPick(F);
     if (S.sess.st === 'end' || S.fin) return drawEnd(F);
-    return drawStep(F, my);
+    setTimeout(ahead, 900); return drawStep(F, my);
   }
   const page = { home: drawHome, list: drawList, stats: drawStats, set: drawSettings }[S.tab](F);
   $('.tabbar', F).onclick = e => { const b = e.target.closest('button'); if (b) goTab(b.dataset.tab); };
@@ -590,7 +609,7 @@ function drawSetup(F) {
 }
 
 // ---------- 公開ページに置いた、鍵つきの単語データ ----------
-const pack = { ver: '', tried: false, busy: false }, FMT = '.3'; // FMT：読み取り方が増えたら上げる（同じデータでも取り込み直す）
+const pack = { ver: '', tried: false, busy: false }, FMT = '.4'; // FMT：読み取り方が増えたら上げる（同じデータでも取り込み直す）
 async function checkPack() {
   try { const r = await fetch('data.ver', { cache: 'no-store' }); const t = r.ok ? (await r.text()).trim() : ''; pack.ver = /^[0-9a-f]{16}$/.test(t) ? t : ''; } catch { pack.ver = ''; }
 }
@@ -653,6 +672,7 @@ async function load(files, { auto, quiet } = {}) {
     async prog(list) { const put = L.mergeProg(S.prog, list); put.forEach(p => S.prog.set(p.id, p)); await DB.put('prog', put); progs += put.length; },
     async detail(list) { pend.push(...list); if (S.words.length && pend.length >= 200) await putDet(pend.splice(0)); },
     async gal(l) { await kv('gal', l); setGalaxies(l); },
+    async gal2(l) { await DB.put('det', [{ id: '~gal', l }]); setGalaxies(gal.slice(0, hand)); },
     async syl(l) { await kv('syl', l); L.setSyl(l); },
     async meta(m) { if (m.log) { for (const [k, v] of Object.entries(m.log)) S.log[k] = Math.max(S.log[k] || 0, v); await kv('log', S.log); } if (m.cfg) { S.cfg = { ...L.DEFAULT_CFG, ...m.cfg }; kv('cfg', S.cfg); } },
   };
@@ -765,7 +785,7 @@ function drawList(e) {
 }
 async function openWord(id, after) {
   const w = word(id), d = await detail(id);
-  S.open = false;
+  S.open = !!d; // 単語のページでは、解説を開いておく
   const p = S.prog.get(id);
   const e = openLayer(`<div class="body word-body"><div class="card"><h1 class="word" lang="en">${esc(w.w)}</h1><div class="ans">${answerHTML(w, d)}</div></div></div><div class="foot">${p ? `<p class="plan">${L.STATUS[p.s]}・${p.next <= today() ? '復習の時期です' : `${L.inDays(p.next - today())}に出ます`}</p>` : ''}${rateHTML()}<div class="corner"><span></span><button class="hint" data-back>もどる</button><button data-say="${esc(w.w)}" data-ar="${w.ar}" aria-label="発音を聞く">${I.speak}</button></div></div>`);
   fitWord($('.word', e));
@@ -776,8 +796,9 @@ async function openWord(id, after) {
 }
 
 // ---------- ことばの銀河 ----------
-let gal = [], galOf = new Map();
-function setGalaxies(l) { gal = l.map(L.parseGalaxy); galOf = L.galaxyIndex(gal); starId = null; }
+let gal = [], galOf = new Map(), hand = 0, allSky = false; // hand：手で作った銀河の数。教材の関連語から作った残りは、はじめて銀河を開くときに読む
+function setGalaxies(l) { gal = l.map(x => (x.a ? x : L.parseGalaxy(x))); hand = gal.length; allSky = false; galOf = L.galaxyIndex(gal); starId = null; }
+async function wholeSky() { if (allSky) return; const l = (await DB.get('det', '~gal').catch(() => null))?.l; allSky = true; if (l) { gal = [...gal.slice(0, hand), ...l.map(L.parseGalaxy)]; galOf = L.galaxyIndex(gal, hand); } }
 const galFor = t => { const x = galOf.get(L.starKey(t)); return x ? { g: gal[x.i], i: x.i, w: t } : null; };
 let starId; // 星の単語 → 教材の単語
 const findStar = t => { if (!starId) { starId = new Map(); for (const w of S.words) { const k = L.starKey(w.w); if (!starId.has(k) || S.prog.has(w.id)) starId.set(k, w.id); } } const id = starId.get(L.starKey(t)); return id ? { id, known: S.prog.has(id) } : null; };
@@ -786,10 +807,10 @@ function pickGalaxy(not = -1, seed = Math.random()) {
   const l = [...new Set([...S.prog.keys()].map(id => { const w = word(id), x = w && galOf.get(L.starKey(w.w)); return x && x.r < 2 ? x.i : -1; }))].filter(i => i >= 0 && i !== not);
   const i = l.length ? l[Math.floor(seed * l.length)] : Math.floor(seed * gal.length); return { g: gal[i], i, w: gal[i].a[0].w };
 }
-const galBtn = w => (galFor(w.w) && !DEMO ? `<button class="tosky" data-gal="${esc(w.w)}"><i></i><span>似ている言葉・反対の言葉</span><b>銀河で見る</b></button>` : '');
+const galBtn = (w, d) => ((galFor(w.w) || d?.g) && !DEMO ? `<button class="tosky" data-gal="${esc(w.w)}"><i></i><span>似ている言葉・反対の言葉</span><b>銀河で見る</b></button>` : '');
 async function openGalaxy(first) {
   if (!first) return;
-  let m; try { m = await import('./galaxy.js'); } catch { toast('いまは開けませんでした。もう一度お試しください'); return; }
+  let m; try { [m] = await Promise.all([import('./galaxy.js'), wholeSky()]); } catch { toast('いまは開けませんでした。もう一度お試しください'); return; }
   const e = openLayer('', 'gx');
   m.mount(e, { first, find: findStar, jump: galFor, next: i => pickGalaxy(i), say: t => { if (S.set.sound !== 'off') say(t, 0); }, fx, ex: async id => (await detail(id))?.ex.filter(e => e.sc && e.mk) || [], open: id => openWord(id), close: back });
 }
