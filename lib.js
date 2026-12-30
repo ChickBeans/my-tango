@@ -161,7 +161,7 @@ export function matches(w, c, { freq = true } = {}) {
 }
 const NEAR = 14; // 予定日から2週間以内の復習を先に。きのう覚えた単語が、ずっと前の単語の山にうもれないように
 /** いま復習する単語（大事な順。near は、そのうち予定日が近いものの数）と、まだの単語（大事な順） */
-export function pools(words, prog, cfg, today) {
+export function pools(words, prog, cfg, today, all) {
   const due = [], fresh = [], more = [];
   for (const w of words) {
     const p = prog.get(w.id);
@@ -170,7 +170,7 @@ export function pools(words, prog, cfg, today) {
     else if (matches(w, cfg, { freq: false })) (any(cfg.f, w.f) ? fresh : more).push([newScore(w), hash(w.id), w]);
   }
   due.sort((a, b) => b[3] - a[3] || b[0] - a[0] || a[1] - b[1]);
-  if (fresh.length < 12) fresh.push(...more); // 選んだ頻出度の単語がなくなったら、ほかの頻出度からも出す
+  if (all || fresh.length < 12) fresh.push(...more); // 選んだ頻出度の単語がなくなったら、ほかの頻出度からも出す（all なら、はじめから後ろにつなぐ）
   fresh.sort((a, b) => any(cfg.f, b[2].f) - any(cfg.f, a[2].f) || b[0] - a[0] || a[1] - b[1]);
   return { due: due.map(x => x[2]), near: due.filter(x => x[3]).length, fresh: fresh.map(x => x[2]) };
 }
@@ -243,6 +243,27 @@ export function autoRate(prev, how) {
   if (!prev || how === 'miss') return 1;
   return how === 'soft' ? Math.min(prev, 2) : Math.min(4, prev + 1);
 }
+
+// ---------- スピード（1語を短く見て、2つのボタンで仕分ける。まだの単語だけ、間をあけて戻ってくる）----------
+/** 出す順（id）。新しい単語2：復習1。最近覚えた単語の復習が30語以上たまっていれば1：1。no に入っている単語は出さない */
+export function speedList(words, prog, cfg, today, no = new Set()) {
+  const { due, near, fresh } = pools(words, prog, cfg, today, true), N = cfg.mode === 'review' ? [] : fresh, R = cfg.mode === 'new' ? [] : due, k = near >= 30 ? 1 : 2, out = [];
+  for (let i = 0, j = 0; i < N.length || j < R.length;) {
+    for (let t = 0; t < k && i < N.length; t++) out.push(N[i++].id);
+    if (j < R.length) out.push(R[j++].id);
+  }
+  return out.filter(id => !no.has(id));
+}
+/** つぎの1枚。戻ってくる時の来た単語が先。sp: { ids, k: つぎの番号, q: [{id, at}], n: 見た枚数 }。なくなれば null */
+export function speedNext(sp) {
+  const i = sp.q.findIndex(x => x.at <= sp.n);
+  if (i >= 0) return sp.q.splice(i, 1)[0].id;
+  return sp.k < sp.ids.length ? sp.ids[sp.k++] : sp.q.shift()?.id ?? null;
+}
+/** まだだった単語を、何枚あとに戻すか（1回め6枚、2回め12枚。3回めは戻さず、明日の復習にまかせる） */
+export const speedGap = miss => [0, 6, 12][miss] || 0;
+/** 習得度。quick=意味が出る前に「わかる」／ slow=意味を見てから「わかる」／ miss=まだ */
+export const speedRate = (prev, how) => (how === 'miss' ? 1 : how === 'slow' ? Math.max(2, prev) : prev ? Math.min(4, prev + 1) : 3);
 
 export const rated = (id, s, today) => ({ id, s, last: today, next: today + INTERVAL[s] });
 

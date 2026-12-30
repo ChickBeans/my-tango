@@ -198,12 +198,13 @@ function next() {
   if (ss.i >= ss.q.length && !(free() && more(ss))) { ss.st = 'end'; saveSess(); keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst(); return; }
   saveSess(); hear(); draw();
 }
+function unrate(id, prev) {
+  if (prev) { S.prog.set(id, prev); save('prog', [prev]); } else { S.prog.delete(id); DB.del('prog', id); }
+  S.log[today()] = Math.max(0, (S.log[today()] || 1) - 1); kv('log', S.log);
+}
 function undo() {
   const u = S.undo; if (!u) return;
-  for (const { id, prev } of u.com) {
-    if (prev) { S.prog.set(id, prev); save('prog', [prev]); } else { S.prog.delete(id); DB.del('prog', id); }
-    S.log[today()] = Math.max(0, (S.log[today()] || 1) - 1); kv('log', S.log);
-  }
+  for (const { id, prev } of u.com) unrate(id, prev);
   S.sess = u.ss; S.undo = null; S.v = null; saveSess(); draw();
 }
 /** 出会いの画面：つぎへ／もう知ってる */
@@ -425,6 +426,7 @@ async function draw() {
   const F = $('#focus'), my = ++drawN;
   F.onclick = null;
   if (!S.words.length) return drawSetup(F);
+  if (S.sp) return S.sp.end ? drawSpEnd(F) : drawSpeed(F);
   if (S.on && S.sess) {
     if (S.sess.st === 'pick') return drawPick(F);
     if (S.sess.st === 'end' || S.fin) return drawEnd(F);
@@ -459,12 +461,13 @@ function drawHome(F) {
   <section class="panel deck">
     ${lvls}<button class="play" data-a="${ss ? 'resume' : 'begin'}" aria-label="${ss ? 'つづきから' : 'はじめる'}">${I.play}</button><p class="cap">${ss ? 'つづきから' : 'はじめる'}</p>
     <p class="what">${n ? ss || free() ? free() ? '疲れたら、いつでもやめてOK' : 'さっきのつづきです' : `${p.review.length ? `復習 <b>${p.review.length}</b>` : ''}${p.review.length && p.need ? '<s>＋</s>' : ''}${p.need ? `新しい単語 <b>${p.need}</b>` : ''}` : 'いま出す単語はありません'}</p>
+    <button class="cta b spd" data-a="speed">スピード<small>30分で500語をめざす</small></button>
     <button class="set" data-a="cfg">モード<span>${L.SIZE[S.set.run].name}${c.mode === 'mix' ? '' : `・${MODE[c.mode]}`}${extra}${I.go}</span></button>
   </section></div>${tabbar()}`;
   $('.body', F).onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if ('d' in b.dataset) { S.cfg.decks = b.dataset.d ? [b.dataset.d] : []; kv('cfg', S.cfg); draw(); }
-    else if (b.dataset.a === 'begin') begin(); else if (b.dataset.a === 'resume') resume(); else if (b.dataset.a === 'sky') openGalaxy(gx); else openCfg();
+    else if (b.dataset.a === 'begin') begin(); else if (b.dataset.a === 'resume') resume(); else if (b.dataset.a === 'sky') openGalaxy(gx); else if (b.dataset.a === 'speed') beginSpeed(); else openCfg();
   };
 }
 
@@ -580,6 +583,93 @@ function drawEnd(F) {
   <section class="panel" style="margin-top:18px">${streakHTML()}${weekHTML()}${goalHTML(S.prog.size - x.fresh.length)}</section></div>
   <div class="thumb"><button class="cta" data-a="home">おわる</button>${can ? `<button class="cta b" data-a="more">もう1回（約${L.SIZE[S.set.run].min}分）</button>` : S.fin ? '<button class="cta b" data-a="on">まだ続ける</button>' : ''}</div>`;
   F.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.say) say(b.dataset.say, +b.dataset.ar); else if (b.dataset.a === 'home') back(); else if (b.dataset.a === 'more') { F.onclick = null; begin(); } else if (b.dataset.a === 'on') { F.onclick = null; S.fin = false; keepAwake(true); draw(); } };
+}
+
+// ---------- スピード：1語を短く見て、つぎつぎ仕分ける（30分で500語が目安）。まだの単語だけ、少しあとに戻ってくる ----------
+const REVEAL = [900, 1800]; // 意味が自動で出るまで。はじめて見る単語は早く、一度見た単語は思い出す時間をとる
+function beginSpeed() {
+  const ss = paused(), no = new Set(ss ? [...ss.q.slice(ss.i).flatMap(x => x.ids || [x.id]), ...(ss.back || [])] : []); // ふつうの学習の途中にある単語とは、ぶつからないように
+  const ids = L.speedList(S.words, S.prog, S.cfg, today(), no);
+  if (!ids.length) { toast('いま出す単語はありません。\n「モード」のしぼりこみをゆるめると出てきます'); return; }
+  S.sp = { ids, k: 0, q: [], n: 0, ms: 0, seen: new Set(), miss: new Map(), last: null, cur: null, end: false };
+  S.on = true; keepAwake(true); pushBack(leaveSpeed); spNext(); draw();
+}
+function leaveSpeed() {
+  const sp = S.sp, n = sp.seen.size; clearTimeout(sp.t); S.sp = null; S.on = false; S.tab = 'home'; keepAwake(false); speechSynthesis?.cancel?.(); draw();
+  if (n && !sp.end) toast(`おつかれさま。${n}語ぶん、記録しました`);
+}
+function spQuit() {
+  const sp = S.sp; if (sp.seen.size < 3) return back();
+  clearTimeout(sp.t); sp.end = true; keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst();
+}
+/** 30分あたりの語数。手を止めた時間は10秒までしか数えない */
+const pace = sp => Math.min(999, Math.round((sp.seen.size / sp.ms) * 18e5));
+function spNext() {
+  const sp = S.sp, id = L.speedNext(sp); if (!id) return spQuit();
+  spCur({ id, show: false, miss: false }); const w = word(id); if (S.set.sound !== 'off') say(w.w, w.ar);
+  for (const x of [...sp.ids.slice(sp.k, sp.k + 5), ...sp.q.slice(0, 2).map(y => y.id)]) detail(x); // 例文を先に読んでおく
+}
+function spCur(c) {
+  const sp = S.sp; clearTimeout(sp.t); sp.cur = c; c.at = c.t = performance.now();
+  if (!c.show) sp.t = setTimeout(() => { if (S.sp?.cur === c) spShow(); }, REVEAL[sp.seen.has(c.id) || S.prog.has(c.id) ? 1 : 0]);
+}
+function spShow() { const c = S.sp.cur; if (c.show) return; c.show = true; c.at = performance.now(); clearTimeout(S.sp.t); spPaint(); }
+function spTap(yes) {
+  const sp = S.sp, c = sp?.cur, now = performance.now(); if (!c || sp.end || now < c.t + 110 || (c.miss && now < c.at + 160)) return;
+  if (!yes && !c.show) { c.miss = true; return spShow(); } // 分からないと決めたら、すぐ意味を見せる
+  const how = c.miss || !yes ? 'miss' : c.show ? 'slow' : 'quick', prev = S.prog.get(c.id) || null, first = !sp.seen.has(c.id), m = sp.miss.get(c.id) || 0;
+  sp.last = { c, prev, first, m, k: sp.k, n: sp.n, q: [...sp.q], ms: sp.ms };
+  if (!sp.keep) sp.ms += Math.min(now - c.t, 1e4); // 「もう一度」の分は、ペースに数えない
+  sp.n++;
+  if (first) { sp.seen.add(c.id); setRate(c.id, L.speedRate(prev?.s || 0, how)); S.log[today()] = (S.log[today()] || 0) + 1; kv('log', S.log); } // つぎに出す日は、最初の1回だけで決める
+  if (how === 'miss') { sp.miss.set(c.id, m + 1); const g = L.speedGap(m + 1); if (g) { sp.q.push({ id: c.id, at: sp.n + g }); sp.q.sort((a, b) => a.at - b.at); } } else fx('key', sp.n % 5);
+  if (first && sp.seen.size % 50 === 0) { sp.mark = sp.seen.size; fx('end'); burst(); setTimeout(() => { if (S.sp === sp) { sp.mark = 0; if (!sp.end) spPaint(); } }, 1800); }
+  spNext(); if (!sp.end) spPaint();
+}
+function spUndo() {
+  const sp = S.sp, u = sp?.last; if (!u || sp.end) return;
+  if (u.first) { unrate(u.c.id, u.prev); sp.seen.delete(u.c.id); }
+  if (u.m) sp.miss.set(u.c.id, u.m); else sp.miss.delete(u.c.id);
+  Object.assign(sp, { k: u.k, n: u.n, q: u.q, ms: u.ms, last: null }); spCur({ id: u.c.id, show: true, miss: false }); spPaint();
+}
+function drawSpeed(F) {
+  F.className = 'play-in sp';
+  F.innerHTML = `<div class="top"><button class="quit">${I.x}やめる</button><div class="meter" aria-hidden="true"><i></i></div><span class="cnt"></span></div>
+  <div class="spb"><p class="pace"></p><button class="was" data-a="undo"></button></div>
+  <div class="stage"><h1 class="word" lang="en"></h1><div class="spa"></div></div>
+  <div class="thumb"><div class="two"><button data-a="no"></button><button data-a="yes">わかる</button></div></div>`;
+  $('.quit', F).onclick = spQuit; $('.was', F).onclick = spUndo; $('.stage', F).onclick = () => { if (S.sp?.cur) spShow(); };
+  $('.two', F).onclick = e => { const a = e.target.closest('button')?.dataset.a; if (a) spTap(a === 'yes'); };
+  spPaint();
+}
+/** 画面は作り直さず、文字だけ入れ替える（速く出すため） */
+function spPaint() {
+  const F = $('#focus'), sp = S.sp, c = sp.cur, w = word(c.id), n = S.log[today()] || 0, h = $('.word', F); if (!F.classList.contains('sp')) return;
+  if (h.dataset.id !== c.id || !sp.n) {
+    h.dataset.id = c.id; h.textContent = w.w; fitWord(h); $('.stage', F).scrollTop = 0;
+    $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${((sp.seen.size % 50) || (sp.seen.size && sp.mark ? 50 : 0)) * 2}%`;
+    const l = sp.last && word(sp.last.c.id), a = $('.was', F); a.hidden = !l; if (l) a.innerHTML = `${I.undo}<b class="en">${esc(l.w)}</b><span>${esc(L.brief(l))}</span>`;
+    const fill = d => { if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)]; $('.spa', F).innerHTML = `<p class="jp">${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}`; };
+    if (detCache.has(c.id)) fill(detCache.get(c.id)); else { fill(null); detail(c.id).then(fill); }
+  }
+  $('.pace', F).innerHTML = sp.mark ? `<b>${sp.mark}語</b> 突破！` : sp.seen.size >= 10 ? `30分で <b>${pace(sp)}</b>語ペース` : '';
+  F.classList.toggle('a', c.show); $('.spa', F).setAttribute('aria-hidden', !c.show); $('.two', F).classList.toggle('m', c.miss); $('.two [data-a=no]', F).textContent = c.miss ? 'つぎへ' : 'まだ';
+}
+function drawSpEnd(F) {
+  const sp = S.sp, bad = [...sp.miss.keys()].reverse(), t = Math.round(sp.ms / 1000);
+  F.className = 'play-in end';
+  F.innerHTML = `<div class="stage"><div class="big">${sp.seen.size}語、見ました</div><p class="lead">${t >= 60 ? `${Math.floor(t / 60)}分` : ''}${t % 60}秒${sp.seen.size >= 10 ? `・30分で${pace(sp)}語ペース` : ''}</p>
+  ${bad.length ? `<h4>まだだった単語（明日、もう一度出ます）</h4><div class="panel met">${bad.slice(0, 60).map(id => { const w = word(id); return `<button data-w="${esc(id)}"><b class="en">${esc(w.w)}</b><span>${esc(L.brief(w))}</span>${I.go}</button>`; }).join('')}</div>` : ''}
+  <section class="panel" style="margin-top:18px">${streakHTML()}${weekHTML()}${goalHTML()}</section></div>
+  <div class="thumb"><button class="cta" data-a="home">おわる</button><div class="two e">${bad.length ? '<button data-a="again">まだの単語だけ、もう一度</button>' : ''}<button data-a="on">まだ続ける</button></div></div>`;
+  F.onclick = e => {
+    const b = e.target.closest('button'), a = b?.dataset.a; if (!b) return;
+    if (b.dataset.w) return openWord(b.dataset.w); if (a === 'home') return back(); if (a !== 'again' && a !== 'on') return; // 「やめる」を押した指が、ここまで届くことがある
+    F.onclick = null; sp.end = false; sp.last = null; keepAwake(true);
+    if (a === 'again') { sp.keep ??= { ids: sp.ids, k: sp.k }; Object.assign(sp, { ids: bad.sort(() => Math.random() - 0.5), k: 0, q: [], miss: new Map() }); } // つぎの日は変えず、もう一度見るだけ
+    else if (sp.keep) { Object.assign(sp, sp.keep); sp.keep = null; }
+    spNext(); if (!sp.end) draw();
+  };
 }
 
 // 記録
@@ -870,6 +960,7 @@ addEventListener('keydown', e => {
   const pg = $$('.layer').pop(); if (pg?.turn && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); pg.turn(e.key === 'ArrowRight' ? 1 : -1); }
   if ($('.layer') || e.repeat || !S.words.length) return;
   const go = e.key === ' ' || e.key === 'Enter'; if (S.fin && !go) return;
+  if (S.sp && !S.sp.end) { const y = go || e.key === 'ArrowRight' || e.key === '2', nn = e.key === 'ArrowLeft' || e.key === '1'; if (y || nn) { e.preventDefault(); spTap(S.sp.cur.miss ? false : y); } else if (e.key === 'z') spUndo(); return; }
   const x = S.on && S.sess?.st === 'play' ? step() : null, v = S.v;
   if (go) { // スペースかEnterで、いちばん大きいボタンを押す
     const b = $('#focus .play, #focus .thumb .cta:not(.t):not(.b), #focus .two [data-a=yes]');
