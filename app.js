@@ -57,7 +57,9 @@ function applySet() {
   if (S.set.theme === 'auto') delete r.dataset.theme; else r.dataset.theme = S.set.theme;
   r.dataset.size = S.set.size;
 }
+const ORDER = ['Beginner', 'Intermediate', 'Advanced', 'Native'], rank = d => (ORDER.indexOf(d.id) + 1) || 9;
 function indexWords() {
+  S.decks.sort((a, b) => rank(a) - rank(b));
   S.words = S.decks.flatMap(d => d.words);
   S.by = new Map(S.words.map(w => [w.id, w])); starId = null;
 }
@@ -401,7 +403,8 @@ function goalHTML(from) {
 const MODE = { mix: 'おまかせ', review: '復習だけ', new: '新しい単語だけ' };
 function drawHome(F) {
   const p = plan(), ss = paused(), n = p.review.length + p.need, c = S.cfg;
-  const extra = c.decks.length || extraOn(c) ? '・しぼりこみ中' : '';
+  const extra = extraOn(c) ? '・しぼりこみ中' : '';
+  const lvls = S.decks.length > 1 ? `<div class="seg lvl" role="group" aria-label="レベル">${[{ id: '', words: S.words }, ...S.decks].map(d => `<button data-d="${esc(d.id)}" aria-pressed="${d.id ? c.decks.includes(d.id) : !c.decks.length}">${esc(d.id) || '全部'}<small>${d.words.length.toLocaleString()}語</small></button>`).join('')}</div>` : '';
   const gx = gal.length && !DEMO ? pickGalaxy(-1, ((today() * 7919) % 997) / 997) : null; // 日がわり
   F.className = 'page home';
   F.innerHTML = `<header class="hd">My Vocabank</header><div class="body">
@@ -409,7 +412,7 @@ function drawHome(F) {
   ${ss ? `<button class="cont" data-a="resume"><i>${I.play}</i><span><small>つづきから</small><b>あと${Math.max(1, ss.q.length - ss.i)}問</b></span></button>` : ''}
   ${gx ? `<button class="sky" data-a="sky"><i></i><span><small>ことばの銀河</small><b lang="en">${esc(gx.g.a[0].w)}</b></span>${gx.g.b.length ? `<b class="op" lang="en">${esc(gx.g.b[0].w)}</b>` : ''}</button>` : ''}
   <section class="panel deck">
-    <div class="seg" role="group" aria-label="1回の長さ">${Object.entries(L.SIZE).map(([k, x]) => `<button data-k="len" data-v="${k}" aria-pressed="${S.set.len === k}">${x.name}<small>約${x.min}分</small></button>`).join('')}</div>
+    ${lvls}<div class="seg" role="group" aria-label="1回の長さ">${Object.entries(L.SIZE).map(([k, x]) => `<button data-k="len" data-v="${k}" aria-pressed="${S.set.len === k}">${x.name}<small>約${x.min}分</small></button>`).join('')}</div>
     <p class="what">${n ? `${p.review.length ? `復習 <b>${p.review.length}</b>` : ''}${p.review.length && p.need ? '<s>＋</s>' : ''}${p.need ? `新しい単語 <b>${p.need}</b>` : ''}` : 'いま出す単語はありません'}</p>
     <button class="play" data-a="begin" aria-label="${ss ? '新しくはじめる' : 'はじめる'}">${I.play}</button><p class="cap">${ss ? '新しくはじめる' : 'はじめる'}</p>
     <button class="set" data-a="cfg">出すもの<span>${MODE[c.mode]}${extra}${I.go}</span></button>
@@ -417,6 +420,7 @@ function drawHome(F) {
   $('.body', F).onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.k) { S.set.len = b.dataset.v; kv('set', S.set); draw(); }
+    else if ('d' in b.dataset) { S.cfg.decks = b.dataset.d ? [b.dataset.d] : []; kv('cfg', S.cfg); draw(); }
     else if (b.dataset.a === 'begin') begin(); else if (b.dataset.a === 'resume') resume(); else if (b.dataset.a === 'sky') openGalaxy(gx); else openCfg();
   };
 }
@@ -574,7 +578,7 @@ function drawSetup(F) {
 }
 
 // ---------- 公開ページに置いた、鍵つきの単語データ ----------
-const pack = { ver: '', tried: false, busy: false }, FMT = '.2'; // FMT：読み取り方が増えたら上げる（同じデータでも取り込み直す）
+const pack = { ver: '', tried: false, busy: false }, FMT = '.3'; // FMT：読み取り方が増えたら上げる（同じデータでも取り込み直す）
 async function checkPack() {
   try { const r = await fetch('data.ver', { cache: 'no-store' }); const t = r.ok ? (await r.text()).trim() : ''; pack.ver = /^[0-9a-f]{16}$/.test(t) ? t : ''; } catch { pack.ver = ''; }
 }
@@ -637,6 +641,7 @@ async function load(files, { auto, quiet } = {}) {
     async prog(list) { const put = L.mergeProg(S.prog, list); put.forEach(p => S.prog.set(p.id, p)); await DB.put('prog', put); progs += put.length; },
     async detail(list) { pend.push(...list); if (S.words.length && pend.length >= 200) await putDet(pend.splice(0)); },
     async gal(l) { await kv('gal', l); setGalaxies(l); },
+    async syl(l) { await kv('syl', l); L.setSyl(l); },
     async meta(m) { if (m.log) { for (const [k, v] of Object.entries(m.log)) S.log[k] = Math.max(S.log[k] || 0, v); await kv('log', S.log); } if (m.cfg) { S.cfg = { ...L.DEFAULT_CFG, ...m.cfg }; kv('cfg', S.cfg); } },
   };
   for (const f of files) {
@@ -691,8 +696,8 @@ function openCfg() {
   const c = structuredClone(S.cfg);
   const e = openLayer(`<div class="body"><h2>出すもの</h2>
   <h4>内容</h4>${seg('mode', [['mix', 'おまかせ'], ['review', '復習だけ'], ['new', '新しいだけ']], c.mode)}
-  <h4>単語帳（選ばなければ全部）</h4><div class="chips">${S.decks.map(d => chip('decks', d.id, d.id, c.decks.includes(d.id))).join('')}</div>
-  <h4>新しい単語の頻出度</h4><div class="chips">${[3, 2, 1, 0].map(i => chip('f', i, L.FREQ[i], c.f.includes(i))).join('')}</div>
+  <h4>レベル（いくつでも。選ばなければ全部）</h4><div class="chips">${S.decks.map(d => chip('decks', d.id, d.id, c.decks.includes(d.id))).join('')}</div>
+  <h4>先に出す、新しい単語の頻出度</h4><div class="chips">${[3, 2, 1, 0].map(i => chip('f', i, L.FREQ[i], c.f.includes(i))).join('')}</div>
   <details ${extraOn(c) ? 'open' : ''}><summary>もっとしぼる${I.down}</summary>${filterHTML(c)}<button class="cta b" data-clear style="margin-top:1.6rem">しぼりこみを全部はずす</button></details></div>
   <div class="foot"><p class="plan" id="cnt"></p><div class="row"><button class="cta b" data-back>もどる</button><button class="cta" data-ok>これにする</button></div></div>`);
   const count = () => { const p = L.pools(S.words, S.prog, c, today()); $('#cnt', e).textContent = `復習 ${p.due.length.toLocaleString()}語　新しい単語 ${p.fresh.length.toLocaleString()}語`; $('[data-ok]', e).disabled = !(c.mode === 'review' ? p.due.length : c.mode === 'new' ? p.fresh.length : p.due.length + p.fresh.length); };
@@ -818,7 +823,7 @@ async function boot() {
   const [k, decks, prog] = await Promise.all([DB.all('kv'), DB.all('decks'), DB.all('prog')]);
   const g = Object.fromEntries(k.map(x => [x.id, x.v]));
   Object.assign(S.set, g.set); S.cfg = { ...L.DEFAULT_CFG, ...g.cfg }; S.log = g.log || {}; S.detN = g.detN || 0; S.backup = g.backup || 0; S.key = !!g.key; S.skip = g.skip || {};
-  S.decks = decks.sort((a, b) => ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(a.id) - ['Native', 'Beginner', 'Intermediate', 'Advanced'].indexOf(b.id)); indexWords();
+  S.decks = decks; indexWords(); L.setSyl(g.syl);
   S.prog = new Map(prog.map(p => [p.id, p])); setGalaxies(g.gal || []);
   applySet();
   if (linkKey()) $('link[rel=manifest]')?.remove(); // 合言葉つきのまま、ホーム画面に追加できるようにする

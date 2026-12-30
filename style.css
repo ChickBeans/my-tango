@@ -29,6 +29,8 @@ a{color:inherit}em{font-style:normal}s{text-decoration:none}[hidden]{display:non
 .seg button,.chips button,.two button,.keys button,.pairs button,.mini button,.rate button{background:var(--s1);border-radius:10px;box-shadow:0 3px 0 var(--key),inset 0 1px 0 var(--hi);transition:transform .05s,box-shadow .05s}
 .panel .seg button{background:var(--bg)}
 .seg button:active,.chips button:active,.two button:active,.keys button:active,.pairs button:active,.mini button:active{transform:translateY(2px);box-shadow:0 1px 0 var(--key)}
+/* レベル：文字の長さに合わせた幅 */
+.lvl{grid-auto-columns:auto;margin-bottom:8px}.lvl button{white-space:nowrap;font-size:min(.92rem,3.5vw)!important;padding:4px 2px!important}
 .seg button{min-height:48px;font-size:.95rem;line-height:1.3;padding:4px}
 .seg small{display:block;font-size:.76rem;color:var(--mu);font-weight:500}
 .seg button[aria-pressed=true],.chips button[aria-pressed=true],.panel .seg button[aria-pressed=true],.mini [aria-pressed=true]{background:var(--sel);color:var(--selt);font-weight:700;box-shadow:0 1px 0 #000}.seg [aria-pressed=true] small{color:inherit;opacity:.75}
@@ -222,3 +224,4 @@ mark{background:var(--or);color:var(--on);border-radius:3px;padding:0 1px}
 @media (max-height:700px){.sky{min-height:60px;order:3}.play{width:76px;height:76px}.play svg{width:36px;height:36px}.what{margin:12px 0}.cap{margin:11px 0 6px}.home .body{gap:10px;padding-top:10px}.sent{font-size:1.4rem}.jpq{font-size:1.5rem}.word{font-size:2.6rem}.week{margin:8px 0 10px}.cards button{min-height:100px}}
 @media (max-width:350px){.row1 b{font-size:.95rem}.row1 span{font-size:.8rem}.spk{width:46px;height:46px}.word{font-size:2.2rem}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-height:600px){.home .deck{order:-1}} /* とても小さい画面では、はじめるボタンを先に見せる */

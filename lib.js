@@ -161,15 +161,16 @@ export function matches(w, c, { freq = true } = {}) {
 }
 /** いま復習する単語（大事な順）と、まだの単語（大事な順） */
 export function pools(words, prog, cfg, today) {
-  const due = [], fresh = [];
+  const due = [], fresh = [], more = [];
   for (const w of words) {
     const p = prog.get(w.id);
     // 頻出度のしぼりこみは新しい単語だけ。一度覚えた単語は必ず復習に出す
     if (p && p.s > 0) { if (p.next <= today && matches(w, cfg, { freq: false })) due.push([reviewScore(w, p.s), p.next, w]); }
-    else if (matches(w, cfg)) fresh.push([newScore(w), hash(w.id), w]);
+    else if (matches(w, cfg, { freq: false })) (any(cfg.f, w.f) ? fresh : more).push([newScore(w), hash(w.id), w]);
   }
   due.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-  fresh.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  if (fresh.length < 12) fresh.push(...more); // 選んだ頻出度の単語がなくなったら、ほかの頻出度からも出す
+  fresh.sort((a, b) => any(cfg.f, b[2].f) - any(cfg.f, a[2].f) || b[0] - a[0] || a[1] - b[1]);
   return { due: due.map(x => x[2]), fresh: fresh.map(x => x[2]) };
 }
 /** 1回の長さ。n=語数、f=そのうち新しい単語 */
@@ -253,21 +254,41 @@ const near = (a, b) => { // まぎらわしすぎて正解が2つになる組は
   const A = new Set(parts(a));
   return parts(b).some(t => A.has(t)) || brief(a) === brief(b);
 };
-/** 単語を、音のまとまりくらいの大きさに分ける（practical → prac/ti/cal） */
+// 単語をシラブル（音節）に分ける。分け方の一覧はデータに入っている（tools/syllables.mjs）。一覧にない単語だけ、つづりの決まりで分ける
+let SYL = new Map(), POOL = new WeakMap();
+export const sylKey = s => s.replace(/-/g, '').toLowerCase();
+export function setSyl(l) { SYL = new Map((l || []).map(s => [sylKey(s), s])); POOL = new WeakMap(); }
+const ONSET = /(?:[pbcgkf][lr]|[td]r|s[ptkcmnlwq]|[ts]w|ch|sh|th|ph|wh|gh|qu)$/, HY = /(?<=[a-z]-)(?=[a-z])/i;
+/** つづりの決まりで切る所を返す */
+function guess(s) {
+  let v = [...s.matchAll(/(?<!q)[aeiouyà-öù-ÿ]+/g)].map(m => [m.index, m.index + m[0].length]);
+  if (v[0]?.[0] === 0 && s[0] === 'y' && v[0][1] > 1) v[0][0] = 1;
+  if (v.length > 1 && ((/[^aeiouy]e$/.test(s) && !/[^aeiouy]le$/.test(s)) || (/[^aeioutdy]ed$/.test(s) && !/[^aeiouy][lr]ed$/.test(s)) || /[^aeiouyszxhcgl]es$/.test(s))) v = v.slice(0, -1); // 読まない e
+  return v.slice(1).map(([at], i) => {
+    const from = v[i][1], c = s.slice(from, at), n = c.length, le = i === v.length - 2 && /[^aeiouy]le[sd]?$/.test(s);
+    if (n < 2) return c === 'x' ? at : from;
+    if (le) return at - (/ckl$/.test(c) ? 1 : 2);
+    if (c[n - 1] === c[n - 2]) return at - 1;
+    if (/ck$/.test(c)) return at;
+    return Math.max(from, at - (ONSET.test(c) ? 2 : 1));
+  });
+}
+/** 1語をシラブルに分ける（sarcasm → sar/casm）。1つしかない単語はそのまま、略語は1文字ずつ */
 export function chunk(t) {
-  const C = '(?:ph|th|sh|ch|wh|qu|(?!ph|th|sh|ch|wh|qu)[^aeiouy])';
-  let p = t.match(new RegExp(`${C}*[aeiouy]+(?:${C}(?![aeiouy]))*|${C}+$`, 'gi')) || [t];
-  if (p.join('') !== t) p = [t];
-  while (p.length > 5) { let k = 0; for (let i = 1; i < p.length - 1; i++) if (p[i].length + p[i + 1].length < p[k].length + p[k + 1].length) k = i; p.splice(k, 2, p[k] + p[k + 1]); }
-  while (p.length < Math.min(3, t.length)) { // 短い単語は、はじめの子音と残りに分ける（crouch → cr/ou/ch）
-    let k = 0; p.forEach((x, i) => { if (x.length > p[k].length) k = i; });
-    if (p[k].length < 2) break;
-    const m = (p[k].match(/^(?:[^aeiouy]+|[aeiouy]+)(?=.)/i) || [p[k][0]])[0].length; p.splice(k, 1, p[k].slice(0, m), p[k].slice(m));
+  if (/^[A-Z]{2,5}$/.test(t)) return [...t];
+  if (/^(?:[a-z]\.){2,5}$/i.test(t)) return t.match(/../g);
+  let p = t.split(HY);
+  if (p.length > 1) p = p.flatMap(chunk); // self-made のような語は、ハイフンの所でも分ける
+  else {
+    const m = /[a-zà-öù-ÿ][a-zà-öù-ÿ'’]*/i.exec(t); if (!m) return [t];
+    const s = m[0].toLowerCase(), l = SYL.get(s); let at = 0; const cut = l ? l.split('-').slice(0, -1).map(x => (at += x.length)) : guess(s);
+    const all = [0, ...cut.map(c => m.index + c), t.length]; p = all.slice(1).map((c, i) => t.slice(all[i], c));
   }
+  while (p.length > 7) { let k = 0; for (let i = 1; i < p.length - 1; i++) if (p[i].length + p[i + 1].length < p[k].length + p[k + 1].length) k = i; p.splice(k, 2, p[k] + p[k + 1]); }
   return p;
 }
 const label = t => t.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '') || t.toLowerCase();
-/** 答えをピースに分ける。2語以上なら単語ごと、1語なら音のまとまりごと。g は何番目の空欄か */
+/** 答えをピースに分ける。2語以上なら単語ごと、1語ならシラブルごと。g は何番目の空欄か */
 export function pieces(w, ex) {
   const segs = ex?.mk ? [...ex.mk.matchAll(/\[([^\]]+)\]/g)].map(m => m[1]) : [w.w];
   const tok = segs.flatMap((s, g) => s.trim().split(/\s+/).map(t => ({ t, g })));
@@ -277,24 +298,49 @@ export function pieces(w, ex) {
     tok.splice(k, 2, { t: `${tok[k].t} ${tok[k + 1].t}`, g: tok[k].g });
   }
   if (tok.length > 1) return { by: 'word', list: tok.map(x => ({ ...x, k: label(x.t) })) };
-  const h = tok[0].t.split(/(?<=[a-z]-)(?=[a-z])/i); // self-made のような語は、ハイフンの所で分ける
-  return { by: 'part', list: (h.length > 1 ? h : chunk(tok[0].t)).map(t => ({ t, g: 0, k: t.toLowerCase() })) };
+  return { by: 'part', list: chunk(tok[0].t).map(t => ({ t, g: 0, k: t.toLowerCase() })) };
+}
+/** シラブルの一覧に入れる語（1語で組み立てる答えを、ハイフンで分けたもの） */
+export function formsOf(w, ex) {
+  const p = pieces(w, ex), t = p.list.map(x => x.t).join(''); if (p.by === 'word' || /^[A-Z]{2,5}$/.test(t)) return [];
+  return t.split(HY).map(x => (/[a-zà-öù-ÿ][a-zà-öù-ÿ'’]*/i.exec(x)?.[0] || '').toLowerCase()).filter(Boolean);
 }
 /** 場面つきの例文か（1語に、場面の違う文が2つ以上） */
 export const scened = ex => (ex?.length || 0) > 1 && ex.every(e => e.sc);
 /** その回に使う例文の番号。覚えた段（s）が進むたびに、別の場面の文になる */
 export const exTurn = (s, ex) => (scened(ex) ? (s || 0) % ex.length : 0);
+/** まちがいのキーに使う、ほんものの音節。one は1音節の単語まるごと */
+function pool(words) {
+  let p = POOL.get(words); if (p) return p;
+  const all = new Set(), one = new Set();
+  for (const w of words) if (/^[a-z]+$/i.test(w.w) && !/^[A-Z]{2,5}$/.test(w.w)) { const c = chunk(w.w.toLowerCase()); c.forEach(x => all.add(x)); if (c.length < 2) one.add(c[0]); }
+  p = { all: [...all], one: [...one] }; POOL.set(words, p); return p;
+}
+/** つづりの似ぐあい（はじめと終わりが同じほど大きい） */
+function alike(a, b) {
+  const m = Math.min(a.length, b.length); let p = 0, s = 0;
+  while (p < m && a[p] === b[p]) p++;
+  while (s < m - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  return (p + s) / Math.max(a.length, b.length) - Math.abs(a.length - b.length) * 0.12;
+}
 /** 押すキー：正しいピース＋まぎらわしいピース。並びで答えが分からないように混ぜる */
 export function makeKeys(pc, words, rnd = Math.random) {
-  const have = new Set(pc.list.map(x => x.k)), size = pc.list.reduce((a, x) => a + x.k.length, 0) / pc.list.length, extra = [];
-  const want = Math.max(1, Math.min(pc.list.length < 3 ? 3 : 2, 9 - pc.list.length));
-  for (let i = 0; i < 300 && extra.length < want; i++) {
-    const c = words[Math.floor(rnd() * words.length)]; if (!c) break;
-    const src = pc.by === 'word' ? (c.w.includes(' ') || i > 150 ? c.w.split(/\s+/).map(label) : []) : /^[a-z]+$/i.test(c.w) ? chunk(c.w.toLowerCase()) : [];
-    const x = src[Math.floor(rnd() * src.length)];
-    if (x && !have.has(x) && /^[a-z'-]+$/.test(x) && !/^(sb|sth|sb's)$/.test(x) && Math.abs(x.length - size) <= (i < 150 ? 2 : 6)) { have.add(x); extra.push(x); }
+  const list = pc.list.map(x => x.k), have = new Set(list), extra = [];
+  if (pc.by === 'part') { // つづりの似た音節をまぜる。続きの文字としても正しくなるもの（copy の co）は、まちがいと言えないので出さない
+    const P = pool(words), want = Math.max(2, 6 - list.length), dot = /\.$/.test(list[0]) ? '.' : '', abc = list.every(k => /^[a-z]\.?$/.test(k)), rest = list.map((_, i) => list.slice(i).join(''));
+    for (const src of abc ? [[...'abcdefghijklmnopqrstuvwxyz'].map(x => x + dot)] : list.length < 2 ? [P.one, P.all] : [P.all]) {
+      const ok = src.filter(x => !have.has(x) && !rest.some(r => r.startsWith(x)));
+      for (let i = extra.length; i < want; i++) { const to = list[i % list.length]; let best, top = -9; for (const x of ok) if (!have.has(x)) { const v = alike(x, to) + rnd() * 0.3; if (v > top) { top = v; best = x; } } if (!best) break; have.add(best); extra.push(best); }
+    }
+  } else {
+    const size = list.reduce((a, x) => a + x.length, 0) / list.length, want = Math.max(1, Math.min(list.length < 3 ? 3 : 2, 9 - list.length));
+    for (let i = 0; i < 300 && extra.length < want; i++) {
+      const c = words[Math.floor(rnd() * words.length)]; if (!c) break;
+      const src = c.w.includes(' ') || i > 150 ? c.w.split(/\s+/).map(label) : [], x = src[Math.floor(rnd() * src.length)];
+      if (x && !have.has(x) && /^[a-z'-]+$/.test(x) && !/^(sb|sth|sb's)$/.test(x) && Math.abs(x.length - size) <= (i < 150 ? 2 : 6)) { have.add(x); extra.push(x); }
+    }
   }
-  const keys = [...pc.list.map(x => x.k), ...extra], right = pc.list.map(x => x.k).join('|');
+  const keys = [...list, ...extra], right = list.join('|');
   for (let n = 0; n < 6; n++) {
     for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
     if (!keys.join('|').includes(right)) break;
@@ -490,6 +536,7 @@ export async function importFile(file, sink, name = file.name || '') {
     if (o.deck && !o.d) { await flush(); deck = o.deck; }
     else if (o.p) prog.push(o.p);
     else if (o.gal) await sink.gal?.(o.gal);
+    else if (o.syl) await sink.syl?.(o.syl);
     else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
     else if (o.w) words.push(o);
   }
