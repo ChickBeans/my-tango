@@ -153,9 +153,10 @@ function quit() { // エンドレスは、やめたときが「おわり」。�
   if (!free() || S.sess.st !== 'play' || sum(S.sess).n - S.base < 3) return back();
   S.fin = true; keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst();
 }
+const isNew = id => S.sess.res[id]?.n ? 1 : 0; // きょう出会った単語
 /** エンドレス：ひと回りしたら、そのまま次のひと回りへ */
 function more(ss) {
-  const { steps, back } = L.lap(S.words, S.prog, S.cfg, today(), S.skip, (ss.back || []).filter(id => S.by.has(id)), S.set.form);
+  const { steps, back } = L.lap(S.words, S.prog, S.cfg, today(), S.skip, (ss.back || []).filter(id => S.by.has(id)).sort((a, b) => isNew(b) - isNew(a)), S.set.form);
   if (steps.length) { Object.assign(ss, { q: steps, back, i: 0, pr: 0 }); S.undo = null; }
   return steps.length > 0;
 }
@@ -171,7 +172,7 @@ function resume() { enter(); hear(); draw(); }
 function play(ids) {
   const ss = S.sess;
   ss.cand.forEach(id => { if (!ids.includes(id)) S.skip[id] = (S.skip[id] || 0) + 1; }); kv('skip', S.skip); // 選ばなかった単語は後ろへ。次は別の候補が並ぶ
-  ss.q = L.makeSteps(ids, ss.review.map(id => ({ id, s: S.prog.get(id)?.s || 1 })), S.set.form); ss.st = 'play';
+  ss.q = L.makeSteps(ids, ss.review.map(id => ({ id, s: S.prog.get(id)?.s || 1 })), S.set.form, free()); ss.st = 'play';
   saveSess(); hear(); draw();
 }
 const step = () => S.sess?.q[S.sess.i];
@@ -209,7 +210,12 @@ function undo() {
 function met(known) {
   const x = step(); if (x?.t !== 'meet' || performance.now() < S.lock) return;
   const ss = S.sess; snap(); commit(x.id, known ? 3 : 1, known ? 0 : 1); if (!known) later(x.id);
-  if (known) { // この回ではもう出さず、7日後に確かめる
+  // エンドレスで「もう知ってる」と飛ばしたら、別の新しい単語がすぐ代わりに出る
+  const sub = known && free() ? L.preview(S.words, S.prog, S.cfg, today(), 'e', S.skip).cand.find(id => !ss.q.some(y => y.id === id || y.ids?.includes(id))) : '';
+  if (sub) {
+    ss.q = ss.q.map((y, i) => i <= ss.i ? y : y.id === x.id ? { ...y, id: sub } : y.ids ? { ...y, ids: y.ids.map(id => id === x.id ? sub : id) } : y);
+    ss.q.splice(ss.i + 1, 0, { t: 'meet', id: sub });
+  } else if (known) { // この回ではもう出さず、7日後に確かめる
     ss.q = ss.q.filter((y, i) => i <= ss.i || y.id !== x.id);
     const e = ss.q.at(-1);
     if (e.t === 'pair') { e.ids = e.ids.filter(id => id !== x.id); if (e.ids.length < 3) ss.q.pop(); }
@@ -221,7 +227,7 @@ function graded(how) {
   const x = step(), v = S.v, prev = S.prog.get(x.id)?.s || 0;
   snap(); v.done = true; v.how = how;
   v.first = commit(x.id, L.autoRate(prev, how)); v.was = prev;
-  if (how === 'miss') { L.again(S.sess.q, S.sess.i, x); later(x.id); }
+  if (how === 'miss') { const more = L.again(S.sess.q, S.sess.i, x, free()); if (!x.re) later(x.id); v.soon = more || !x.re; } // もう一度出した単語でも思い出せなければ、あとは明日
   S.lock = performance.now() + 280;
 }
 /** 組み立てる問題のキー */
@@ -536,7 +542,7 @@ const undoBtn = () => (S.undo ? `<button data-a="undo" aria-label="ひとつ前�
 function resultHTML(v) {
   const id = step().id, s = S.sess.res[id].s, up = v.first && v.was && s > v.was;
   const head = v.how === 'miss' ? '見ておけば大丈夫' : v.how === 'soft' ? '思い出せた' : 'できた！';
-  const sub = v.how === 'miss' ? 'このあと、もう一度出ます' : up ? `「${L.STATUS[s]}」に上がりました` : '';
+  const sub = v.how === 'miss' ? v.soon ? 'このあと、もう一度出ます' : '明日の復習で、また出ます' : up ? `「${L.STATUS[s]}」に上がりました` : '';
   return `<div class="res ${v.how}"><div><b>${head}</b>${sub ? `<span>${sub}</span>` : ''}</div>${v.first ? `<button class="when" data-a="when" aria-expanded="${!!v.when}">つぎは${L.inDays(L.INTERVAL[s])}${I.down}</button>` : ''}</div>
   ${v.when ? `<div class="mini" role="group" aria-label="つぎに出す日">${[1, 2, 3, 4].map(k => `<button data-r="${k}" aria-pressed="${k === s}">${L.inDays(L.INTERVAL[k])}</button>`).join('')}</div>` : ''}<button class="cta" data-a="next">つぎへ</button>`;
 }

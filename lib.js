@@ -159,51 +159,58 @@ export function matches(w, c, { freq = true } = {}) {
     && (!c.tp.length || w.tp.some(t => c.tp.includes(t)))
     && (!c.sc.length || c.sc.some(k => w.sc[k] === 3));
 }
-/** いま復習する単語（大事な順）と、まだの単語（大事な順） */
+const NEAR = 14; // 予定日から2週間以内の復習を先に。きのう覚えた単語が、ずっと前の単語の山にうもれないように
+/** いま復習する単語（大事な順。near は、そのうち予定日が近いものの数）と、まだの単語（大事な順） */
 export function pools(words, prog, cfg, today) {
   const due = [], fresh = [], more = [];
   for (const w of words) {
     const p = prog.get(w.id);
     // 頻出度のしぼりこみは新しい単語だけ。一度覚えた単語は必ず復習に出す
-    if (p && p.s > 0) { if (p.next <= today && matches(w, cfg, { freq: false })) due.push([reviewScore(w, p.s), p.next, w]); }
+    if (p && p.s > 0) { if (p.next <= today && matches(w, cfg, { freq: false })) due.push([reviewScore(w, p.s), p.next, w, today - p.next <= NEAR]); }
     else if (matches(w, cfg, { freq: false })) (any(cfg.f, w.f) ? fresh : more).push([newScore(w), hash(w.id), w]);
   }
-  due.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  due.sort((a, b) => b[3] - a[3] || b[0] - a[0] || a[1] - b[1]);
   if (fresh.length < 12) fresh.push(...more); // 選んだ頻出度の単語がなくなったら、ほかの頻出度からも出す
   fresh.sort((a, b) => any(cfg.f, b[2].f) - any(cfg.f, a[2].f) || b[0] - a[0] || a[1] - b[1]);
-  return { due: due.map(x => x[2]), fresh: fresh.map(x => x[2]) };
+  return { due: due.map(x => x[2]), near: due.filter(x => x[3]).length, fresh: fresh.map(x => x[2]) };
 }
-/** すすめ方。n=ひと回りの語数、f=そのうち新しい単語。e（エンドレス）は、やめるまで lap でつないでいく */
-export const SIZE = { e: { n: 10, f: 3, cap: 3, name: 'エンドレス' }, s: { n: 5, f: 2, name: 'さっと', min: 2 }, m: { n: 10, f: 3, name: 'ふつう', min: 3 }, l: { n: 20, f: 4, name: 'たっぷり', min: 6 } };
+/** すすめ方。n=ひと回りの語数、f=そのうち新しい単語。e（エンドレス）は、やめるまで lap でつないでいく。
+ * エンドレスは新しい単語が主役。復習がいくらたまっていても、まちがえても、f は減らさない（減らすと、続けるほど新しい単語が出なくなる） */
+export const SIZE = { e: { n: 7, f: 4, cap: 4, name: 'エンドレス' }, s: { n: 5, f: 3, name: 'さっと', min: 2 }, m: { n: 10, f: 4, name: 'ふつう', min: 4 }, l: { n: 20, f: 6, name: 'たっぷり', min: 7 } };
 /** きょう出すもの。cand は新しい単語の候補で、ここから need 語を自分で選ぶ。skip は前に選ばなかった回数（後ろへ回す） */
 export function preview(words, prog, cfg, today, size = 'm', skip = {}) {
-  const { due, fresh } = pools(words, prog, cfg, today), { n, f, cap = Math.ceil(n / 2) } = SIZE[size] || SIZE.m;
-  let need = cfg.mode === 'review' ? 0 : Math.min(fresh.length, cfg.mode === 'new' ? Math.ceil(n / 2) : f);
+  const { due, near, fresh } = pools(words, prog, cfg, today), z = SIZE[size] || SIZE.m, go = z === SIZE.e, { f, cap = Math.ceil(z.n / 2) } = z;
+  const n = z.n + (go ? near >= 30 ? 4 : near >= 10 ? 2 : 0 : 0); // 最近覚えた単語の復習がたまっている日は、復習だけふやす（新しい単語はへらさない）
+  let need = cfg.mode === 'review' ? 0 : Math.min(fresh.length, cfg.mode === 'new' ? Math.max(f, Math.ceil(n / 2)) : f);
   let r = cfg.mode === 'new' ? 0 : Math.min(due.length, n - need);
   if (cfg.mode === 'mix' && r < n - need) need = Math.min(fresh.length, Math.max(need, Math.min(cap, n - r))); // 復習が足りないぶんは新しい単語で。ただし詰め込まない
-  // 苦手ばかり続くとつらいので、得意なもの（瞬発クリア以上）と苦手なものを交互に。最初は得意なものから
+  // 苦手ばかり続くとつらいので、得意なもの（瞬発クリア以上）と苦手なものを交互に。最初は得意なものから（エンドレスは新しい単語から始まるので、苦手なものを多めに）
   const good = due.filter(w => prog.get(w.id).s >= 3), weak = due.filter(w => prog.get(w.id).s < 3), R = [];
-  while (R.length < r) { const [a, b] = R.length % 2 ? [weak, good] : [good, weak]; R.push((a.length ? a : b).shift()); }
-  const k = need ? need + 3 : 0, C = fresh.slice(0, 400).map((w, i) => [skip[w.id] || 0, i, w]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, k).map(x => x[2].id);
+  while (R.length < r) { const [a, b] = (R.length % 2 === 1) !== go ? [weak, good] : [good, weak]; R.push((a.length ? a : b).shift()); }
+  const k = need ? need + 2 + (need % 2) : 0, C = fresh.slice(0, 400).map((w, i) => [skip[w.id] || 0, i, w]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, k).map(x => x[2].id);
   return { review: R.map(w => w.id), cand: C, need };
 }
 /**
  * 1回の流れを作る。新しい単語は「出会う → 少しあとに組み立てる → さらにあとに思い出す → 最後にペアそろえ」。
  * あいだに復習をはさんで、同じ単語が続かないようにする。最後は必ずやさしい遊びで終わる。
  * review: [{id, s}]、form: 'mix' | 'flip'（めくるだけ）
+ * go: エンドレスのひと回り。新しい単語を先頭から均等にちらし、「さらにあとに思い出す」は次のひと回り（lap の back）にまかせる
  */
-export function makeSteps(fresh, review, form = 'mix') {
+export function makeSteps(fresh, review, form = 'mix', go = false) {
   const out = [], wait = [], N = [...fresh], R = [...review], nN = N.length || 1;
   const kinds = { 1: ['tile', 'en'], 2: ['tile', 'en'], 3: ['tile', 'ja'], 4: ['ja', 'en'] }, turn = {};
   const ask = (id, k) => ({ t: 'ask', id, k: form === 'flip' && k === 'tile' ? 'ja' : k });
   const meets = () => out.filter(x => x.t === 'meet').length;
+  const total = fresh.length * 2 + review.length;
   while (N.length || R.length || wait.length) {
     wait.sort((a, b) => a.at - b.at);
-    const last = out.at(-1)?.t === 'meet', left = nN - N.length;
-    if (wait.length && (wait[0].at <= out.length || (!N.length && !R.length))) {
+    const last = out.at(-1)?.t === 'meet', left = nN - N.length, two = last && out.at(-2)?.t === 'meet';
+    if (go && N.length && (last ? !two && !R.length && !(wait[0]?.at <= out.length) : out.length >= Math.floor((left * total) / nN))) {
+      const id = N.shift(); out.push({ t: 'meet', id }); wait.push({ at: out.length + 2, step: ask(id, 'tile') });
+    } else if (wait.length && (wait[0].at <= out.length || !R.length && (!N.length || go))) {
       const x = wait.shift(); out.push(x.step);
       if (x.again) wait.push({ at: out.length + 4, step: ask(x.step.id, 'en') });
-    } else if (N.length && (!R.length || (out.length && !(last && out.at(-2)?.t === 'meet') && left <= meets() && review.length - R.length >= Math.min(left, 1)))) {
+    } else if (!go && N.length && (!R.length || (out.length && !two && left <= meets() && review.length - R.length >= Math.min(left, 1)))) {
       const id = N.shift(); out.push({ t: 'meet', id }); wait.push({ at: out.length + 2, step: ask(id, 'tile'), again: true });
     } else {
       const x = R.shift(), t = (turn[x.s] = (turn[x.s] ?? -1) + 1), y = ask(x.id, (kinds[x.s] || kinds[1])[t % 2]); out.push(x.re ? { ...y, re: 1 } : y);
@@ -214,21 +221,22 @@ export function makeSteps(fresh, review, form = 'mix') {
   return out;
 }
 /**
- * エンドレスの、つぎのひと回り。back は、さっき出会った単語と思い出せなかった単語（古い順）。
- * 少し間をおいてもう一度出す。back がたまっているあいだは、新しい単語をへらす。出すものがなければ steps は空。
+ * エンドレスの、つぎのひと回り。back は、さっき出会った単語と思い出せなかった単語（大事な順）。
+ * 少し間をおいて、もう一度だけ出す（6語まで）。残りすぎた分は、明日の復習にまかせる。新しい単語の数は変えない。出すものがなければ steps は空。
  */
 export function lap(words, prog, cfg, today, skip, back, form) {
-  const p = preview(words, prog, cfg, today, 'e', skip), re = back.slice(0, Math.max(4, SIZE.e.n - p.review.length - p.need));
-  const need = Math.max(0, p.need - ((back.length - re.length) >> 1)), R = p.review.map(id => ({ id, s: prog.get(id).s }));
-  re.forEach((id, i) => R.splice(Math.min(R.length, 2 + i * 3), 0, { id, s: prog.get(id)?.s || 1, re: 1 }));
-  return { steps: makeSteps(p.cand.slice(0, need), R, form), back: back.slice(re.length) };
+  const p = preview(words, prog, cfg, today, 'e', skip), re = back.slice(0, 6), R = p.review.map(id => ({ id, s: prog.get(id).s }));
+  re.forEach((id, i) => R.splice(Math.min(R.length, i * 2), 0, { id, s: prog.get(id)?.s || 1, re: 1 }));
+  return { steps: makeSteps(p.cand.slice(0, p.need), R, form, true), back: back.slice(re.length, re.length + 4) };
 }
-/** 思い出せなかった単語は、同じ回のうちに少しあとでもう一度（最後のペアそろえよりは前） */
-export function again(q, i, step) {
-  const n = q.filter(x => x.t === 'ask' && x.id === step.id && x.re).length;
-  if (n >= 2) return;
+/** 思い出せなかった単語は、同じ回のうちに少しあとでもう一度（最後のペアそろえよりは前）。エンドレス（go）では、1語1回・ひと回りに3つまで。入れたら true */
+export function again(q, i, step, go) {
+  const mine = q.filter(x => x.t === 'ask' && x.id === step.id && (go ? x.ag : x.re)).length;
+  if (mine >= (go ? 1 : 2) || (go && q.filter(x => x.ag).length >= 3)) return false;
   const end = q.at(-1)?.t === 'pair' ? q.length - 1 : q.length;
-  q.splice(Math.max(i + 1, Math.min(i + 4, end)), 0, { ...step, re: 1 });
+  if (go && end - i < 3) return false; // 直後にまた同じ単語、にならないように
+  q.splice(Math.max(i + 1, Math.min(i + 4, end)), 0, { ...step, re: 1, ag: 1 });
+  return true;
 }
 /** つぎに出す日（習得度）を自動で決める。how: 'clean'=自力で / 'soft'=ヒントや押しまちがいあり / 'miss'=思い出せず */
 export function autoRate(prev, how) {
@@ -548,7 +556,7 @@ export async function importFile(file, sink, name = file.name || '') {
     else if (o.gal) await sink.gal?.(o.gal);
     else if (o.gal2) await sink.gal2?.(o.gal2);
     else if (o.syl) await sink.syl?.(o.syl);
-    else if (o.det) { det.push(o.det); if (det.length >= 200) { await sink.detail(det); det = []; } }
+    else if (o.det) { det.push(o.det); if (det.length >= 200) await flush(); } // 単語を先に入れる（つづりが同じ別レベルの単語に、解説が入ってしまわないように）
     else if (o.w) words.push(o);
   }
   await flush();
