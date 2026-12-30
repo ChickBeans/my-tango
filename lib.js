@@ -280,6 +280,10 @@ export function pieces(w, ex) {
   const h = tok[0].t.split(/(?<=[a-z]-)(?=[a-z])/i); // self-made のような語は、ハイフンの所で分ける
   return { by: 'part', list: (h.length > 1 ? h : chunk(tok[0].t)).map(t => ({ t, g: 0, k: t.toLowerCase() })) };
 }
+/** 場面つきの例文か（1語に、場面の違う文が2つ以上） */
+export const scened = ex => (ex?.length || 0) > 1 && ex.every(e => e.sc);
+/** その回に使う例文の番号。覚えた段（s）が進むたびに、別の場面の文になる */
+export const exTurn = (s, ex) => (scened(ex) ? (s || 0) % ex.length : 0);
 /** 押すキー：正しいピース＋まぎらわしいピース。並びで答えが分からないように混ぜる */
 export function makeKeys(pc, words, rnd = Math.random) {
   const have = new Set(pc.list.map(x => x.k)), size = pc.list.reduce((a, x) => a + x.k.length, 0) / pc.list.length, extra = [];
