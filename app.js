@@ -313,7 +313,7 @@ function imgHTML(w) {
  *  on：見せる例文の番号。-1 なら出さない（組み立ての答えでは、上に大きく出ているため） */
 function answerHTML(w, d, on = 0) {
   const s = L.senses(w), pos = s.length === 1 ? s[0].pos || w.pos.join('・') : '', sub = pos || d?.ipa || w.ar, e = d?.ex?.[on], hide = S.set.answer === 'en';
-  return `<div class="sub ${sub ? '' : 'no'}">${pos ? `<span>${esc(pos)}</span>` : ''}${d?.ipa ? `<span>${esc(d.ipa)}</span>` : ''}${w.ar ? `<span>${['', 'アメリカ英語', 'イギリス英語'][w.ar]}</span>` : ''}</div>
+  return `<div class="sub ${sub ? '' : 'no'}">${pos ? `<span>${esc(pos)}</span>` : ''}${d?.ipa ? `<span class="ipa">/${esc(d.ipa)}/</span>` : ''}${w.ar ? `<span>${['', 'アメリカ英語', 'イギリス英語'][w.ar]}</span>` : ''}</div>
   <div class="mean ${hide ? 'hideja' : ''}">${meaningHTML(w, hide)}</div>${imgHTML(w)}
   ${e ? `<div class="ex1">${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div></div>` : ''}`;
 }
@@ -656,7 +656,7 @@ function drawSpeed(F) {
   F.className = 'play-in sp';
   F.innerHTML = `<div class="top"><button class="quit">${I.x}やめる</button><div class="meter" aria-hidden="true"><i></i></div><span class="cnt"></span></div>
   <div class="spb"><p class="pace"></p><button class="was" data-a="undo"></button></div>
-  <div class="stage"><h1 class="word" lang="en"></h1><div class="spa"></div></div>
+  <div class="stage"><h1 class="word" lang="en"></h1><p class="ipa"></p><div class="spa"></div></div>
   <div class="thumb"><div class="two"><button data-a="no"></button><button data-a="yes">わかる</button></div></div>`;
   $('.quit', F).onclick = spQuit; $('.was', F).onclick = spUndo; $('.stage', F).onclick = () => { if (S.sp?.cur) spShow(); };
   $('.two', F).onclick = e => { const a = e.target.closest('button')?.dataset.a; if (a) spTap(a === 'yes'); };
@@ -670,7 +670,7 @@ function spPaint() {
     $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${sp.keep ? 100 : Math.max(0, Math.min(100, ((sp.ms - sp.lim + RUN) / RUN) * 100))}%`; // 10分のうち、どこまで来たか
     const l = sp.last && word(sp.last.c.id), a = $('.was', F); a.hidden = !l; if (l) a.innerHTML = `${I.undo}<b class="en">${esc(l.w)}</b><span>${esc(L.brief(l))}</span>`;
     const fill = d => {
-      if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)], near = (d?.syn || []).map(([x, j], i) => [x.replace(/\s*[（(][^)）]*[ぁ-んァ-ヶ一-龠].*$/, ''), d.nr?.[i] || j]).filter(x => x[0] && x[1] && L.starKey(x[0]) !== L.starKey(w.w)); c.ex = e; $('.spa', F).innerHTML = `<p class="jp">${L.posMarks(w).map(([a, b]) => `<abbr title="${b}">${a}</abbr>`).join('')}${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}${near.length ? `<div class="nr"><small>似ている言葉</small>${near.map(([x, t]) => `<p><b class="en" lang="en">${esc(x)}</b>${esc(t)}</p>`).join('')}</div>` : ''}`; spRead(c);
+      if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)], near = (d?.syn || []).map(([x, j], i) => [x.replace(/\s*[（(][^)）]*[ぁ-んァ-ヶ一-龠].*$/, ''), d.nr?.[i] || j]).filter(x => x[0] && x[1] && L.starKey(x[0]) !== L.starKey(w.w)); c.ex = e; $('.ipa', F).textContent = d?.ipa ? `/${d.ipa}/` : ''; $('.spa', F).innerHTML = `<p class="jp">${L.posMarks(w).map(([a, b]) => `<abbr title="${b}">${a}</abbr>`).join('')}${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}${near.length ? `<div class="nr"><small>似ている言葉</small>${near.map(([x, t]) => `<p><b class="en" lang="en">${esc(x)}</b>${esc(t)}</p>`).join('')}</div>` : ''}`; spRead(c);
     };
     if (detCache.has(c.id)) fill(detCache.get(c.id)); else { fill(null); detail(c.id).then(fill); }
   }
