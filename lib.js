@@ -611,6 +611,10 @@ export function addMore(d, x) {
 
 // ---------- ことばの銀河（近い意味と反対の意味の集まり）----------
 export const starKey = s => s.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\b(sth\/sb|sb\/sth|sth|sb)\b/g, '').replace(/[.?!…,]+$/, '').replace(/\s+/g, ' ').trim();
+/** つづりの小さなちがい（be・a・the が付く、ハイフン、one's と your）をそろえる。星の言葉と単語帳の見出しを照らし合わせる用 */
+export const looseKey = s => { const k = starKey(s).replace(/\b(?:one|someone|somebody|your|my|his|her|their)(?:'s)?\b/g, "one's"), t = k.replace(/^(?:an?|the) /, '').replace(/^be (?=\S+[ -]\S)/, ''); return /\b(?:sth|sb)\b/i.test(s) ? `=${k}` : t.replace(/[\s-]+/g, ''); }; // 間に sth・sb が入る表現は、意味の変わることが多いのでそろえない（break-in と break sth in）
+/** 単語帳にない星の言葉のページが入っているファイル（tools/stars.mjs が作る more/s番号.bin） */
+export const starFile = key => `s${hash(key) % 320}`;
 /** 「中心=意味;近い順に…|反対の中心=意味;…」→ {a:[{w,j}], b:[{w,j}]} */
 export function parseGalaxy(line) {
   const side = t => (t || '').split(';').filter(Boolean).map(x => { const i = x.indexOf('='); return { w: x.slice(0, i).trim(), j: x.slice(i + 1).trim() }; });

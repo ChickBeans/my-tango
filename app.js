@@ -321,6 +321,9 @@ const MARK = ['×', '△', '○', '◎'], FIT = ['フォーマル', 'カジュ�
 const PAGES = [['first', 'おぼえる'], ['use', '使う'], ['feel', '感覚'], ['link', 'つながり']];
 const links = w => `<div class="links"><a target="_blank" rel="noopener noreferrer" href="https://www.google.co.jp/search?q=${q(w.w)}&hl=en&tbm=isch">画像</a><a target="_blank" rel="noopener noreferrer" href="https://youglish.com/pronounce/${q(w.w)}/english?">YouGlish</a><a target="_blank" rel="noopener noreferrer" href="https://www.playphrase.me/#/search?q=${q(w.w)}">洋画</a><a target="_blank" rel="noopener noreferrer" href="https://dictionary.reverso.net/english-definition/${q(w.w)}#translation=japanese">辞書</a></div>`;
 const exItem = (e, w) => `<div class="it">${e.sc ? `<span class="sc">${esc(e.sc)}</span>` : ''}${sayBtn(e.en, w, exHTML(e, w) + I.speak, 's en')}<div class="j">${esc(e.ja)}</div>${e.k ? `<div class="kata"><i>型</i><b class="en">${esc(e.k)}</b><span>${esc(e.kj)}</span></div>` : ''}${(e.tips || []).map(t => `<p class="tip">${esc(t)}</p>`).join('')}</div>`;
+/** 鍵つきの小さいファイル（more/）を1つ読む */
+const packVer = async () => (await DB.get('kv', 'packVer'))?.v || '';
+async function grab(f) { const key = await (mKey ??= DB.get('kv', 'key').then(k => L.moreKey(k.v))), r = await fetch(`more/${f}.bin?${await packVer()}`); if (!r.ok) throw new Error(`more ${r.status}`); return L.openMore(await r.arrayBuffer(), key); }
 const waiting = d => d?.m >= 0 && !d.full;
 /** on：1ページ目に出ている例文（2ページ目では、それ以外を見せる） */
 function pageHTML(k, w, d, on = 0) {
@@ -353,8 +356,7 @@ let mKey; const mBusy = new Map();
 function deep(id, d) {
   const m = d?.m; if (!(m >= 0) || d.full) return Promise.resolve();
   if (!mBusy.has(m)) mBusy.set(m, (async () => {
-    const key = await (mKey ??= DB.get('kv', 'key').then(k => L.moreKey(k.v))), r = await fetch(`more/${m}.bin?${(await DB.get('kv', 'packVer'))?.v || ''}`); if (!r.ok) throw new Error(`more ${r.status}`);
-    const put = []; for (const [i, x] of Object.entries(await L.openMore(await r.arrayBuffer(), key))) { const o = await DB.get('det', i), c = detCache.get(i); if (o?.d.m !== m) continue; L.addMore(o.d, x); put.push(o); if (c) L.addMore(c, x); }
+    const put = []; for (const [i, x] of Object.entries(await grab(m))) { const o = await DB.get('det', i), c = detCache.get(i); if (o?.d.m !== m) continue; L.addMore(o.d, x); put.push(o); if (c) L.addMore(c, x); }
     await DB.put('det', put);
   })().finally(() => mBusy.delete(m)));
   return mBusy.get(m).then(async () => { if (!d.full) { const o = await DB.get('det', id); if (!o?.d.full) throw new Error('この単語がない'); Object.assign(d, fill(o.d)); } }).catch(e => { console.warn(String(e)); d.ng = 'いまは読み込めませんでした。電波のある所で、もう一度開いてください'; setTimeout(() => { delete d.ng; }, 3000); });
@@ -371,7 +373,8 @@ function wireAnswer(root, w, go) {
     const b = e.target.closest('button');
     if (e.target.closest('.hideja')) { $$('.mean', root).forEach(x => x.classList.remove('hideja')); return; }
     if (!b) return;
-    if (b.dataset.gal) wholeSky().then(() => openGalaxy(galFor(b.dataset.gal)));
+    if (b.dataset.open) openWord(b.dataset.open);
+    else if (b.dataset.gal) wholeSky().then(() => openGalaxy(galFor(b.dataset.gal)));
     else if (b.dataset.say) say(b.dataset.say, +b.dataset.ar);
     else if (b.dataset.pg) go(b.dataset.pg);
     else if (b.classList.contains('cmp') || b.classList.contains('fh')) { const x = b.classList.contains('cmp') ? $('.vx', b.parentNode) : b.parentNode.nextElementSibling, on = x.hidden; x.hidden = !on; b.setAttribute('aria-expanded', on); if (b.classList.contains('cmp')) b.textContent = on ? 'とじる' : 'くらべる'; }
@@ -918,7 +921,10 @@ function setGalaxies(l) { gal = l.map(x => (x.a ? x : L.parseGalaxy(x))); hand =
 async function wholeSky() { if (allSky) return; const l = (await DB.get('det', '~gal').catch(() => null))?.l; allSky = true; if (l) { gal = [...l.map(L.parseGalaxy), ...hand]; galOf = L.galaxyIndex(gal); } }
 const galFor = t => { const x = galOf.get(L.starKey(t)); return x ? { g: gal[x.i], i: x.i, w: t } : null; };
 let starId; // 星の単語 → 教材の単語
-const findStar = t => { if (!starId) { starId = new Map(); for (const w of S.words) { const k = L.starKey(w.w); if (!starId.has(k) || S.prog.has(w.id)) starId.set(k, w.id); } } const id = starId.get(L.starKey(t)); return id ? { id, known: S.prog.has(id) } : null; };
+const findStar = t => {
+  if (!starId) { starId = new Map(); for (const w of S.words) for (const k of [L.starKey(w.w), `~${L.looseKey(w.w)}`]) if (!starId.has(k) || S.prog.has(w.id)) starId.set(k, w.id); }
+  const k = L.starKey(t), id = starId.get(k) || starId.get(`~${L.looseKey(t)}`) || (k.startsWith('be ') && starId.get(k.slice(3))); return id ? { id, known: S.prog.has(id) } : null; // つづりの小さなちがいは、同じ単語とみなす
+};
 /** 出会った単語が中心にある銀河から選ぶ（知っている単語を足がかりにすると覚えやすいため） */
 function pickGalaxy(not = -1, seed = Math.random()) {
   const l = [...new Set([...S.prog.keys()].map(id => { const w = word(id), x = w && galOf.get(L.starKey(w.w)); return x && x.r < 2 ? x.i : -1; }))].filter(i => i >= 0 && i !== not);
@@ -930,7 +936,30 @@ async function openGalaxy(first) {
   let m; try { [m] = await Promise.all([import('./galaxy.js'), wholeSky()]); } catch { toast('いまは開けませんでした。もう一度お試しください'); return; }
   first = galFor(first.w) || first; // 読み終わったら、教材から作った銀河のほうへ
   const e = openLayer('', 'gx');
-  m.mount(e, { first, find: findStar, jump: galFor, next: i => pickGalaxy(i), say: t => { if (S.set.sound !== 'off') say(t, 0); }, fx, ex: async id => (await detail(id))?.ex.filter(e => e.sc && e.mk) || [], open: id => openWord(id), close: back });
+  m.mount(e, { first, find: findStar, jump: galFor, next: i => pickGalaxy(i), say: t => { if (S.set.sound !== 'off') say(t, 0); }, fx, ex: async s => (s.deck ? (await detail(s.deck.id))?.ex.filter(e => e.sc && e.mk) || [] : (await starPage(s.w).catch(() => null))?.ex.filter(e => e.f).slice(0, 3)), open: s => (s.deck ? openWord(s.deck.id) : openStar(s)), close: back });
+}
+/** 単語帳に見出しのない星の言葉：教材の中に散らばっている説明と例文をまとめたもの（tools/stars.mjs）。一度読めば端末に残る。{jp, ex, from:[[単語のid, s似ている/a反対/d仲間, 説明]]} */
+const sBusy = new Map();
+async function starPage(t) {
+  const k = L.starKey(t), f = L.starFile(k); if (DEMO || !S.key) return null;
+  if (!sBusy.has(f)) sBusy.set(f, (async () => { const v = await packVer(), old = await DB.get('det', `~${f}`); if (old?.v === v) return old.l; const l = await grab(f); DB.put('det', [{ id: `~${f}`, v, l }]).catch(() => {}); return l; })().catch(e => { sBusy.delete(f); throw e; }));
+  return (await sBusy.get(f))[k] || null;
+}
+function starHTML(s, d, ng) {
+  const g = galFor(s.w), W = { w: s.w, ar: 0 }, jp = [s.j, ...(d?.jp || []).filter(j => !s.j.includes(j) && !j.includes(s.j))].slice(0, 3), [e1, ...ex] = d?.ex || [], side = g && [g.g.a, g.g.b].find(l => l.some(x => L.starKey(x.w) === L.starKey(s.w)));
+  const card = ([id, , t]) => { const w = word(id), v = L.versus(w.w, s.w, t); return `<div class="vs"><button class="vw en" data-open="${esc(id)}">${esc(w.w)}</button><button class="to" data-open="${esc(id)}">ひらく</button><p class="vj">${esc(L.brief(w))}</p>${v.b ? `<p class="vb">${v.a ? `<b class="en">${esc(s.w)}</b> は ` : ''}${qt(v.b)}</p>` : ''}${v.a ? `<p class="sup"><b class="en">${esc(w.w)}</b> は ${qt(v.a)}</p>` : ''}${v.more ? `<p class="sup">${esc(v.more)}</p>` : ''}</div>`; };
+  const part = (h, k) => { const l = (d?.from || []).filter(x => x[1] === k && word(x[0])); return l.length ? sec(h, l.slice(0, 3).map(card).join('')) + (l.length > 3 ? sec(`ほかの${h.replace('とのちがい', '')}`, l.slice(3).map(card).join(''), 1) : '') : ''; };
+  return `<div class="wr"><h1 class="word" lang="en">${esc(s.w)}</h1><button class="spk" data-say="${esc(s.w)}" data-ar="0" aria-label="発音を聞く">${I.speak}</button></div>
+  <div class="mean">${jp.map((j, i) => `<div class="sense${jp.length > 1 ? '' : ' one'}">${jp.length > 1 ? `<i>${i + 1}</i>` : ''}<div><b><span class="ja">${phrase(j)}</span></b></div></div>`).join('')}</div>
+  ${e1 ? `<div class="ex1">${sayBtn(e1.en, W, exHTML(e1, W) + I.speak, 's en')}<div class="j">${esc(e1.ja)}</div></div>` : ''}${ng ? `<p class="wait">${esc(ng)}</p>` : ''}
+  ${part('似ている言葉とのちがい', 's')}${part('反対の言葉', 'a')}${part('仲間の言葉', 'd')}${ex.length ? sec('ほかの例文', ex.map(e => exItem(e, W)).join('')) : ''}
+  ${!d?.from?.length && side ? sec('意味の近い言葉', side.filter(x => L.starKey(x.w) !== L.starKey(s.w)).map(x => sayBtn(x.w, W, `<div><b class="en">${esc(x.w)}</b><span>${esc(x.j)}</span></div>${I.speak}`, 'pr')).join('')) : ''}${sec('本物の使われ方を見る', links(W))}`;
+}
+/** 星の言葉のページ（1枚）。単語帳の単語ではないので、習得度のボタンは出さない */
+async function openStar(s) {
+  const e = openLayer(`<div class="word-body pgb pane st"></div><div class="pnav"><button data-back>${I.back}もどる</button></div>`, 'wp'), body = $('.st', e), put = (d, ng) => { if (!e.isConnected) return; body.innerHTML = starHTML(s, d, ng); fitWord($('.word', e)); };
+  wireAnswer(body, s); $('[data-back]', e).onclick = back; if (S.set.sound !== 'off') say(s.w, 0);
+  put(null, S.key ? '読み込んでいます' : ''); await starPage(s.w).then(d => put(d), () => put(null, 'くわしい説明は、電波のある所でもう一度開くと出ます'));
 }
 
 // ---------- 設定 ----------

@@ -35,8 +35,8 @@ const mote = (h, l) => paint(`m${h}-${l}`, 24, (x, n) => { const g = x.createRad
 
 /**
  * 銀河の画面を動かす
- * o.first: {g:{a,b}, i, w}、o.find(単語)→{id,known}|null（教材の単語と、もう出会ったか）、o.jump(単語)→{g,i,w}|null、o.next()→{g,i,w}
- * o.say(文字)、o.fx(種類, 段)、o.ex(id)→場面つきの例文の一覧、o.open(id)、o.close()
+ * o.first: {g:{a,b}, i, w}、o.find(単語)→{id,known}|null（単語帳の単語と、もう出会ったか）、o.jump(単語)→{g,i,w}|null、o.next()→{g,i,w}
+ * o.say(文字)、o.fx(種類, 段)、o.ex(星)→場面つきの例文の一覧（読めないときは null）、o.open(星)→くわしいページ、o.close()
  */
 export function mount(root, o) {
   const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
@@ -44,13 +44,13 @@ export function mount(root, o) {
   <div class="gx-top"><button class="gx-x" data-a="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>とじる</button><p class="gx-key"></p></div>
   <div class="gx-bot"><div class="gx-info" aria-live="polite"></div><div class="gx-row"><div class="gx-seg"><button data-a="look">ながめる</button><button data-a="recall">思い出す</button></div><button class="gx-next" data-a="next">つぎの銀河</button></div></div>`;
   const $ = s => root.querySelector(s), bg = $('.gx-bg'), fg = $('.gx-fg'), box = $('.gx-stars'), info = $('.gx-info'), X = fg.getContext('2d');
-  let W = 0, H = 0, D = 1, cur = null, stars = [], dust = [], sky = [], hues = HUES[0], mode = 'look', sel = null, t0 = 0, wave = 0, warp = null, slow = 0, last = 0, raf = 0, done = false;
+  let W = 0, H = 0, D = 1, cur = null, stars = [], dust = [], sky = [], hues = HUES[0], mode = 'look', sel = null, t0 = 0, wave = 0, warp = null, slow = 0, last = 0, raf = 0, done = false, won = false; // won：「ぜんぶ、ともりました」を出しているあいだ
   const view = { x: 0, y: 0, tx: 0, ty: 0 }, centers = [];
 
   // ---------- 銀河を1つ作る ----------
   function show(next, how) {
     cur = next; const { g } = next, R = rng([...next.w].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7) * 2654435761);
-    hues = HUES[next.i % HUES.length]; sel = null; done = false; mode = how || mode;
+    hues = HUES[next.i % HUES.length]; sel = null; done = won = false; mode = how || mode;
     stars = [g.a, g.b].flatMap((side, k) => side.map((x, n) => ({ ...x, k, n, s: FORCE[n], h: hues[k] + (n % 3 - 1) * 5, ph: R() * TAU, pz: 0.4 + R() * 0.9, f: 0, lit: 0, at: 0, x: 0, y: 0, on: mode === 'look' || (n === 0 && k === 0), deck: o.find(x.w) })));
     box.innerHTML = stars.map((s, i) => `<button class="gs${s.n ? '' : ' head'}" data-n="${i}" style="--h:${s.h};--fs:${(s.n ? mix(0.9, 1.22, (s.s - 0.3) / 0.56) : 1.62).toFixed(2)}rem;--o:${mix(0.78, 1, s.s).toFixed(2)}"><b lang="en"></b><span></span></button>`).join('');
     [...box.children].forEach((e, i) => { stars[i].e = e; label(stars[i]); });
@@ -155,23 +155,24 @@ export function mount(root, o) {
   const RANK = ['', 'いちばん近い', '2番目に近い', '3番目に近い', '4番目に近い', '5番目に近い'];
   function tell() {
     const s = sel, rest = stars.filter(x => !x.on).length;
-    if (mode === 'recall' && done) info.innerHTML = '<p class="gx-w">ぜんぶ、ともりました</p><p class="gx-j">となりの銀河へ飛んでみましょう</p>';
-    else if (!s) info.innerHTML = mode === 'recall' ? `<p class="gx-w">英語を思い出して、星にさわる</p><p class="gx-j">あと${rest}個の星が眠っています</p>` : `<p class="gx-w">強く光る星ほど、意味が近い</p><p class="gx-j">星にさわると発音。もう一度さわると例文</p>`;
+    if (won) info.innerHTML = '<p class="gx-w">ぜんぶ、ともりました</p><p class="gx-j">星にさわると、くわしいページを開けます</p>';
+    else if (!s) info.innerHTML = mode === 'recall' ? `<p class="gx-w">英語を思い出して、星にさわる</p><p class="gx-j">あと${rest}個の星が眠っています</p>` : `<p class="gx-w">強く光る星ほど、意味が近い</p><p class="gx-j">どの星も、さわるとくわしいページを開けます</p>`;
     else if (s.ex?.[s.xi]) { // 例文の面。場面のボタンで切り替える
-      const e = s.ex[s.xi]; info.innerHTML = `<div class="gx-sc"><button data-a="face" aria-label="意味にもどる">‹</button>${s.ex.map((x, i) => `<button data-x="${i}" aria-pressed="${i === s.xi}" style="--h:${s.h}">${esc(x.sc)}</button>`).join('')}</div><button class="gx-ex" data-x="${s.xi}" style="--h:${s.h}"><span lang="en">${esc(e.mk).replace(/\[([^\]]+)\]/g, '<u>$1</u>')}</span><small>${esc(e.ja)}</small></button>`;
+      const e = s.ex[s.xi]; info.innerHTML = `<div class="gx-sc"><button data-a="face" aria-label="意味にもどる">‹</button><div>${s.ex.map((x, i) => `<button data-x="${i}" aria-pressed="${i === s.xi}" style="--h:${s.h}">${esc(x.sc)}</button>`).join('')}</div><button class="gx-go" data-a="word">くわしく</button></div><button class="gx-ex" data-x="${s.xi}" style="--h:${s.h}"><span lang="en">${esc(e.mk).replace(/\[([^\]]+)\]/g, '<u>$1</u>')}</span><small>${esc(e.ja)}</small></button>`;
     } else {
       const head = stars.find(x => x.k === s.k && !x.n), j = o.jump(s.w), go = j && j.i !== cur.i;
-      info.innerHTML = `<div class="gx-t"><p class="gx-w" lang="en">${esc(s.w)}</p><p class="gx-j">${esc(s.j)}<small>${s.n ? `${esc(head.w)} に${RANK[s.n]}` : s.k ? `${esc(stars[0].w)} の反対の中心` : 'この銀河の中心'}${s.deck?.known ? '・出会いずみ' : ''}</small></p></div><div class="gx-b">${s.deck ? `${s.ex?.length ? '<button data-a="ex">例文</button>' : ''}<button data-a="word"${s.ex?.length ? '' : ' class="w2"'}>くわしく</button>` : ''}${go ? `<button data-a="warp" style="--h:${s.h}">この星の銀河へ</button>` : ''}</div>`;
+      info.innerHTML = `<div class="gx-t"><p class="gx-w" lang="en">${esc(s.w)}</p><p class="gx-j">${esc(s.j)}<small>${s.n ? `${esc(head.w)} に${RANK[s.n]}` : s.k ? `${esc(stars[0].w)} の反対の中心` : 'この銀河の中心'}${s.deck?.known ? '・出会いずみ' : ''}</small></p></div><div class="gx-b">${s.ex?.length ? '<button data-a="ex">例文</button>' : ''}<button data-a="word" class="gx-go${s.ex?.length ? '' : ' w2'}">くわしく</button>${go ? `<button data-a="warp" style="--h:${s.h}">この星の銀河へ</button>` : ''}</div>`;
     }
   }
   function face(s, i) { s.xi = i; if (s.ex?.[i]) { o.say(s.ex[i].en); s.f = 1; } tell(); if (still) tick(true); } // 例文の面へ。i がなければ意味の面へ
   function touch(s) {
+    won = false;
     if (sel === s && s.ex?.length) { s.ring = performance.now(); o.fx('key', 5 - s.n); const i = s.ex[s.xi] ? s.xi + 1 : 0; if (i >= s.ex.length) o.say(s.w); face(s, i < s.ex.length ? i : -1); return; } // 同じ星にもう一度さわると、場面が次々に変わる
-    s.xi = -1; if (s.deck && !s.ex) o.ex(s.deck.id).then(l => { s.ex = l; if (l.length && sel === s && root.isConnected) tell(); });
+    s.xi = -1; if (!s.ex) o.ex?.(s).then(l => { if (!l) return; s.ex = l; if (l.length && sel === s && !won && root.isConnected) tell(); });
     const fresh = !s.on; s.on = true; s.lit = 1; s.f = fresh ? 1.9 : 1.2; s.ring = performance.now(); if (!s.at) s.at = (performance.now() - t0) / 1000; sel = s; label(s); stars.forEach(x => x.e.classList.toggle('sel', x === s));
     const left = stars.filter(x => !x.on).length;
     o.fx(fresh && !left ? 'end' : 'key', fresh ? Math.min(8, stars.length - left - 1) : 5 - s.n); o.say(s.w); navigator.vibrate?.(8);
-    if (fresh && !left) { done = true; setTimeout(() => { if (!root.isConnected || !done) return; stars.forEach((x, i) => setTimeout(() => { x.f = 1.9; x.ring = performance.now(); if (still) tick(true); }, i * 55)); tell(); }, 650); } // 全部ともったら、強い順にいっせいに光る
+    if (fresh && !left) { done = true; setTimeout(() => { if (!root.isConnected || !done) return; stars.forEach((x, i) => setTimeout(() => { x.f = 1.9; x.ring = performance.now(); if (still) tick(true); }, i * 55)); }, 650); setTimeout(() => { if (root.isConnected && done && sel === s) { won = true; tell(); } }, 1900); } // 全部ともったら、強い順にいっせいに光る
     tell(); if (still) tick(true);
   }
   function setMode(m) { show(cur, m); }
@@ -188,7 +189,7 @@ export function mount(root, o) {
     if (b.dataset.x !== undefined) { if (sel) face(sel, +b.dataset.x); return; }
     const a = b.dataset.a;
     if (a === 'close') o.close(); else if (a === 'look' || a === 'recall') setMode(a); else if (a === 'next') fly(o.next(cur.i));
-    else if ((a === 'ex' || a === 'face') && sel) face(sel, a === 'ex' ? 0 : -1); else if (a === 'word' && sel) o.open(sel.deck.id); else if (a === 'warp' && sel) fly(o.jump(sel.w), sel);
+    else if ((a === 'ex' || a === 'face') && sel) face(sel, a === 'ex' ? 0 : -1); else if (a === 'word' && sel) o.open(sel); else if (a === 'warp' && sel) fly(o.jump(sel.w), sel);
   });
   const ro = new ResizeObserver(() => { if (!root.isConnected) ro.disconnect(); else if (cur && (root.clientWidth !== W || root.clientHeight !== H)) { size(); if (still) tick(true); } }); ro.observe(root);
   document.addEventListener('visibilitychange', function f() { if (!root.isConnected) document.removeEventListener('visibilitychange', f); else if (!document.hidden) last = performance.now(); });
