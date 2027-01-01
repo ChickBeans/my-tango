@@ -134,6 +134,7 @@ async function keepAwake(on) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
+  checkApp();
   if (S.on) keepAwake(true); else if (S.words.length && !$('.layer')) draw(); // 日付が変わっていたら、きょうの分に直す
 });
 
@@ -436,6 +437,7 @@ async function draw() {
     if (S.sess.st === 'end' || S.fin) return drawEnd(F);
     setTimeout(ahead, 900); return drawStep(F, my);
   }
+  swapApp();
   const page = { home: drawHome, list: drawList, stats: drawStats, set: drawSettings }[S.tab](F);
   $('.tabbar', F).onclick = e => { const b = e.target.closest('button'); if (b) goTab(b.dataset.tab); };
   return page;
@@ -623,11 +625,15 @@ function spShow() { const c = S.sp.cur; if (c.show) return; c.show = true; c.at 
 /** 単語が出ると同時に単語を読み上げ、言い終わって1拍おいたら例文へ。「言い終わった」の合図は iPhone では届かないことがあるので、長さから見当をつけた時間でも進む */
 function spTalk(c) {
   const sp = S.sp, w = word(c.id); clearTimeout(sp.v); if (S.set.sound === 'off') return;
-  const ready = ms => { clearTimeout(sp.v); sp.v = setTimeout(() => { c.ready = true; spRead(c); }, ms); }, u = say(w.w, w.ar);
+  const ready = ms => { clearTimeout(sp.v); sp.v = setTimeout(() => { c.ready = true; spRead(c); }, ms); }, u = sp.u = say(w.w, w.ar);
   if (u) { u.onend = () => { if (S.sp?.cur === c && !c.ready) ready(BEAT); }; ready(350 + w.w.length * 65 + BEAT); }
 }
 /** 例文の読み上げ。意味と例文が画面に出てから（思い出す前に答えが聞こえないように） */
-function spRead(c) { if (S.sp?.cur !== c || S.sp.end || !c.ready || !c.show || !c.ex || c.read) return; c.read = true; say(c.ex.en, word(c.id).ar, true); }
+function spRead(c, n = 0) {
+  const sp = S.sp; if (sp?.cur !== c || sp.end || !c.ready || !c.show || !c.ex || c.read) return;
+  if (window.speechSynthesis?.speaking && n < 8) { clearTimeout(sp.v); sp.v = setTimeout(() => spRead(c, n + 1), 250); return; } // 単語をまだ話していたら待つ。2秒待っても「話し中」のままなら、つまっているので止めて読む
+  c.read = true; sp.u = say(c.ex.en, word(c.id).ar, n < 8); // sp.u：読み終わる前に、ブラウザーに片づけられないように持っておく
+}
 function spTap(yes) {
   const sp = S.sp, c = sp?.cur, now = performance.now(); if (!c || sp.end || now < c.t + 110 || (c.miss && now < c.at + 160)) return;
   if (!yes && !c.show) { c.miss = true; return spShow(); } // 分からないと決めたら、すぐ意味を見せる
@@ -664,7 +670,7 @@ function spPaint() {
     $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${sp.keep ? 100 : Math.max(0, Math.min(100, ((sp.ms - sp.lim + RUN) / RUN) * 100))}%`; // 10分のうち、どこまで来たか
     const l = sp.last && word(sp.last.c.id), a = $('.was', F); a.hidden = !l; if (l) a.innerHTML = `${I.undo}<b class="en">${esc(l.w)}</b><span>${esc(L.brief(l))}</span>`;
     const fill = d => {
-      if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)], near = (d?.syn || []).map(([x, j], i) => [x.replace(/\s*[（(][^)）]*[ぁ-んァ-ヶ一-龠].*$/, ''), d.nr?.[i] || j]).filter(x => x[0] && x[1] && L.starKey(x[0]) !== L.starKey(w.w)); c.ex = e; $('.spa', F).innerHTML = `<p class="jp">${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}${near.length ? `<div class="nr"><small>似ている言葉</small>${near.map(([x, t]) => `<p><b class="en" lang="en">${esc(x)}</b>${esc(t)}</p>`).join('')}</div>` : ''}`; spRead(c);
+      if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)], near = (d?.syn || []).map(([x, j], i) => [x.replace(/\s*[（(][^)）]*[ぁ-んァ-ヶ一-龠].*$/, ''), d.nr?.[i] || j]).filter(x => x[0] && x[1] && L.starKey(x[0]) !== L.starKey(w.w)); c.ex = e; $('.spa', F).innerHTML = `<p class="jp">${L.posMarks(w).map(([a, b]) => `<abbr title="${b}">${a}</abbr>`).join('')}${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}${near.length ? `<div class="nr"><small>似ている言葉</small>${near.map(([x, t]) => `<p><b class="en" lang="en">${esc(x)}</b>${esc(t)}</p>`).join('')}</div>` : ''}`; spRead(c);
     };
     if (detCache.has(c.id)) fill(detCache.get(c.id)); else { fill(null); detail(c.id).then(fill); }
   }
@@ -1013,6 +1019,13 @@ addEventListener('keydown', e => {
   else if (e.key === 's' && x?.id) { const w = word(x.id); if (x.k !== 'tile' && x.k !== 'ja' || v?.done || v?.shown) say(w.w, w.ar); }
 });
 
+// ---------- アプリの入れ替え ----------
+const app = { reg: null, at: 0, stale: false, t: 0 };
+/** 新しい版が届いていたら入れ替える。学習中・ページを開いているときは待って、ホームなどに戻ったときに（draw から呼ぶ。記録を書き終えるまで少し待つ） */
+function swapApp(ms = 1200) { if (!app.stale) return; clearTimeout(app.t); app.t = setTimeout(() => { if (!S.on && !stack.length && S.tab === 'home' && S.words.length) location.reload(); }, ms); }
+/** iPhone のホーム画面のアプリは、開き直しても前の画面の続きになり、新しい版を見に行かない。戻ってきたときに、自分で見に行く */
+function checkApp() { if (app.reg && Date.now() - app.at > 6e4) { app.at = Date.now(); app.reg.update().catch(() => {}); } swapApp(); }
+
 // ---------- 起動 ----------
 async function boot() {
   if (!DEMO) await DB.open();
@@ -1029,9 +1042,9 @@ async function boot() {
   await draw();
   if (!DEMO && S.words.length) refreshPack(g.key, g.packVer);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEMO) {
-    const had = navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !S.on && !stack.length && S.words.length) location.reload(); }); // アプリが新しくなったら、学習中でなければ入れ替える
-    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+    let had = navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { app.stale = true; swapApp(0); } had = true; });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { app.reg = r; app.at = Date.now(); }).catch(() => {});
   }
 }
 boot();

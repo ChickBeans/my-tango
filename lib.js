@@ -279,6 +279,8 @@ export function mergeProg(cur, incoming) {
 
 // ---------- クイズ ----------
 /** 選択肢に出す短い意味（はじめの意味から、2つまで） */
+/** 品詞のしるし（名・動・形・副）。brief の意味の品詞がいちばん先。2語以上の表現などで品詞がなければ空 */
+export const posMarks = w => { const f = senses(w)[0]?.pos; return [...w.pos].sort((a, b) => (b === f) - (a === f)).map(p => [p[0], p]); };
 export function brief(w) {
   const t = (senses(w)[0]?.items[0]?.jp || w.jp).replace(/^[（(]\d[）)]\s*/, '').replace(/\s+/g, ' ').trim();
   const p = t.split(/[,、，;；\/／]/).map(x => x.trim()).filter(Boolean);
