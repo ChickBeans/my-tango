@@ -69,17 +69,18 @@ function indexWords() {
 let voices = [];
 const loadVoices = () => { voices = window.speechSynthesis?.getVoices() || []; };
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.addEventListener?.('voiceschanged', loadVoices); }
-function say(text, area) {
+/** then：いま話している声を止めずに、そのあとに続けて話す */
+function say(text, area, then) {
   const ss = window.speechSynthesis;
   if (!ss) return;
-  ss.cancel();
+  if (!then) ss.cancel();
   const u = new SpeechSynthesisUtterance(text.replace(/\bsth\b/gi, 'something').replace(/\bsb\b/gi, 'somebody').replace(/[（(][^）)]*[ぁ-んァ-ン一-龥][^）)]*[）)]/g, ''));
   u.lang = area === 2 ? 'en-GB' : 'en-US';
   const cand = voices.filter(v => v.lang.replace('_', '-') === u.lang);
   const v = cand.find(v => /premium|enhanced|natural/i.test(v.name + v.voiceURI)) || cand.find(v => /Samantha|Ava|Daniel|Google/.test(v.name));
   if (v) u.voice = v;
   u.rate = 0.95;
-  ss.speak(u);
+  ss.speak(u); return u;
 }
 
 // ---------- 効果音（音声ファイルは使わず、その場で鳴らす）----------
@@ -590,6 +591,7 @@ function drawEnd(F) {
 
 // ---------- スピード：1語を短く見て、つぎつぎ仕分ける。10分で1回。まだの単語だけ、少しあとに戻ってくる ----------
 const RUN = 6e5; // 1回の長さ（ミリ秒）。手を動かしている時間だけを数える
+const BEAT = 600; // 単語を読み上げてから、例文を読み上げるまでの間（ミリ秒）
 const REVEAL = [900, 1800]; // 意味が自動で出るまで。はじめて見る単語は早く、一度見た単語は思い出す時間をとる
 function beginSpeed() {
   const ss = paused(), no = new Set(ss ? [...ss.q.slice(ss.i).flatMap(x => x.ids || [x.id]), ...(ss.back || [])] : []); // ふつうの学習の途中にある単語とは、ぶつからないように
@@ -599,25 +601,33 @@ function beginSpeed() {
   S.on = true; keepAwake(true); pushBack(leaveSpeed); spNext(); draw();
 }
 function leaveSpeed() {
-  const sp = S.sp, n = sp.seen.size; clearTimeout(sp.t); S.sp = null; S.on = false; S.tab = 'home'; keepAwake(false); speechSynthesis?.cancel?.(); draw();
+  const sp = S.sp, n = sp.seen.size; clearTimeout(sp.t); clearTimeout(sp.v); S.sp = null; S.on = false; S.tab = 'home'; keepAwake(false); speechSynthesis?.cancel?.(); draw();
   if (n && !sp.end) toast(`おつかれさま。${n}語ぶん、記録しました`);
 }
 function spQuit() {
   const sp = S.sp; if (sp.seen.size < 3) return back();
-  clearTimeout(sp.t); sp.end = true; keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst();
+  clearTimeout(sp.t); clearTimeout(sp.v); sp.end = true; keepAwake(false); speechSynthesis?.cancel?.(); fx('end'); draw(); burst();
 }
 /** 1回（10分）あたりの語数。手を止めた時間は、1枚につき10秒までしか数えない */
 const pace = sp => Math.min(999, Math.round((sp.seen.size / sp.ms) * RUN));
 function spNext() {
   const sp = S.sp, id = !sp.keep && sp.ms >= sp.lim ? null : L.speedNext(sp); if (!id) return spQuit(); // 10分たったら、いまの単語に答えたところで、おわり
-  spCur({ id, show: false, miss: false }); const w = word(id); if (S.set.sound !== 'off') say(w.w, w.ar);
+  spCur({ id, show: false, miss: false });
   for (const x of [...sp.ids.slice(sp.k, sp.k + 5), ...sp.q.slice(0, 2).map(y => y.id)]) detail(x); // 例文を先に読んでおく
 }
 function spCur(c) {
-  const sp = S.sp; clearTimeout(sp.t); sp.cur = c; c.at = c.t = performance.now();
+  const sp = S.sp; clearTimeout(sp.t); sp.cur = c; c.at = c.t = performance.now(); spTalk(c);
   if (!c.show) sp.t = setTimeout(() => { if (S.sp?.cur === c) spShow(); }, REVEAL[sp.seen.has(c.id) || S.prog.has(c.id) ? 1 : 0]);
 }
-function spShow() { const c = S.sp.cur; if (c.show) return; c.show = true; c.at = performance.now(); clearTimeout(S.sp.t); spPaint(); }
+function spShow() { const c = S.sp.cur; if (c.show) return; c.show = true; c.at = performance.now(); clearTimeout(S.sp.t); spPaint(); spRead(c); }
+/** 単語が出ると同時に単語を読み上げ、言い終わって1拍おいたら例文へ。「言い終わった」の合図は iPhone では届かないことがあるので、長さから見当をつけた時間でも進む */
+function spTalk(c) {
+  const sp = S.sp, w = word(c.id); clearTimeout(sp.v); if (S.set.sound === 'off') return;
+  const ready = ms => { clearTimeout(sp.v); sp.v = setTimeout(() => { c.ready = true; spRead(c); }, ms); }, u = say(w.w, w.ar);
+  if (u) { u.onend = () => { if (S.sp?.cur === c && !c.ready) ready(BEAT); }; ready(350 + w.w.length * 65 + BEAT); }
+}
+/** 例文の読み上げ。意味と例文が画面に出てから（思い出す前に答えが聞こえないように） */
+function spRead(c) { if (S.sp?.cur !== c || S.sp.end || !c.ready || !c.show || !c.ex || c.read) return; c.read = true; say(c.ex.en, word(c.id).ar, true); }
 function spTap(yes) {
   const sp = S.sp, c = sp?.cur, now = performance.now(); if (!c || sp.end || now < c.t + 110 || (c.miss && now < c.at + 160)) return;
   if (!yes && !c.show) { c.miss = true; return spShow(); } // 分からないと決めたら、すぐ意味を見せる
@@ -653,7 +663,9 @@ function spPaint() {
     h.dataset.id = c.id; h.textContent = w.w; fitWord(h); $('.stage', F).scrollTop = 0;
     $('.cnt', F).innerHTML = `きょう<b>${n}</b>語`; $('.meter i', F).style.width = `${sp.keep ? 100 : Math.max(0, Math.min(100, ((sp.ms - sp.lim + RUN) / RUN) * 100))}%`; // 10分のうち、どこまで来たか
     const l = sp.last && word(sp.last.c.id), a = $('.was', F); a.hidden = !l; if (l) a.innerHTML = `${I.undo}<b class="en">${esc(l.w)}</b><span>${esc(L.brief(l))}</span>`;
-    const fill = d => { if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)]; $('.spa', F).innerHTML = `<p class="jp">${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}`; };
+    const fill = d => {
+      if (S.sp?.cur !== c) return; const e = d?.ex?.[L.exTurn(S.prog.get(c.id)?.s, d.ex)], near = (d?.syn || []).map(([x, j], i) => [x.replace(/\s*[（(][^)）]*[ぁ-んァ-ヶ一-龠].*$/, ''), d.nr?.[i] || j]).filter(x => x[0] && x[1] && L.starKey(x[0]) !== L.starKey(w.w)); c.ex = e; $('.spa', F).innerHTML = `<p class="jp">${phrase(L.brief(w))}</p>${w.emo || w.core ? `<p class="im">${emoji(w) ? `<i>${emoji(w)}</i>` : ''}${esc(w.core || '')}</p>` : ''}${e ? `<p class="en s" lang="en">${exHTML(e, w)}</p><p class="j">${esc(e.ja)}</p>` : ''}${near.length ? `<div class="nr"><small>似ている言葉</small>${near.map(([x, t]) => `<p><b class="en" lang="en">${esc(x)}</b>${esc(t)}</p>`).join('')}</div>` : ''}`; spRead(c);
+    };
     if (detCache.has(c.id)) fill(detCache.get(c.id)); else { fill(null); detail(c.id).then(fill); }
   }
   $('.pace', F).innerHTML = sp.mark ? `<b>${sp.mark}語</b> 突破！` : sp.seen.size >= 10 ? `10分で <b>${pace(sp)}</b>語ペース` : '';
